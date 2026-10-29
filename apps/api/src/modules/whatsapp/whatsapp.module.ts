@@ -1,17 +1,17 @@
 import { Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module";
 import { FinanceModule } from "../finance/finance.module";
+import { MessagingModule } from "../messaging/messaging.module";
 import { InboundProcessor } from "./inbound.processor";
 import { IngestionService } from "./ingestion.service";
 import { LinkController } from "./link.controller";
 import { LinkingService } from "./linking.service";
 import { MediaService } from "./media.service";
 import { WebhookController } from "./webhook.controller";
-import { WhatsappClient } from "./whatsapp.client";
 
 @Module({
-  imports: [AuthModule, FinanceModule],
+  imports: [AuthModule, FinanceModule, MessagingModule],
   controllers: [WebhookController, LinkController],
-  providers: [IngestionService, LinkingService, WhatsappClient, MediaService, InboundProcessor],
+  providers: [IngestionService, LinkingService, MediaService, InboundProcessor],
 })
 export class WhatsappModule {}

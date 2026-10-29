@@ -10,7 +10,7 @@ import { IngestionService } from "./ingestion.service";
 import { extractLinkCode } from "./link-code";
 import { LinkingService } from "./linking.service";
 import { MediaRejectedError, MediaService } from "./media.service";
-import { WhatsappClient } from "./whatsapp.client";
+import { WhatsappClient } from "../messaging/whatsapp.client";
 
 interface InboundRow {
   id: string;

@@ -1,0 +1,125 @@
+import { z } from "zod";
+
+const uuid = z.string().uuid();
+const isoInstant = z.string().datetime({ offset: true });
+const tag = z.string().trim().toLowerCase().min(1).max(40);
+
+// ---------- notes ----------
+
+export const noteCreateSchema = z.object({
+  title: z.string().trim().max(200).nullable().optional(),
+  content: z.string().trim().min(1).max(20_000),
+  tags: z.array(tag).max(20).optional(),
+});
+
+export const noteUpdateSchema = noteCreateSchema
+  .partial()
+  .extend({ pinned: z.boolean().optional(), archived: z.boolean().optional(), version: z.number().int().positive() });
+
+export const noteListQuerySchema = z.object({
+  q: z.string().trim().min(1).max(200).optional(),
+  tag: tag.optional(),
+  archived: z.enum(["true", "false"]).default("false"),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  cursor: z.string().max(300).optional(),
+});
+
+export const noteSchema = z.object({
+  id: uuid,
+  title: z.string().nullable(),
+  content: z.string(),
+  tags: z.array(z.string()),
+  pinned: z.boolean(),
+  archived: z.boolean(),
+  version: z.number().int(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+// ---------- tasks ----------
+
+export const taskCreateSchema = z.object({
+  title: z.string().trim().min(1).max(300),
+  description: z.string().trim().max(5000).nullable().optional(),
+  due_at: isoInstant.nullable().optional(),
+  timezone: z.string().max(64).optional(),
+});
+
+export const taskUpdateSchema = taskCreateSchema
+  .partial()
+  .extend({ status: z.enum(["open", "done", "cancelled"]).optional(), version: z.number().int().positive() });
+
+export const taskListQuerySchema = z.object({
+  status: z.enum(["open", "done", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
+export const taskSchema = z.object({
+  id: uuid,
+  title: z.string(),
+  description: z.string().nullable(),
+  status: z.enum(["open", "done", "cancelled"]),
+  due_at: z.string().nullable(),
+  timezone: z.string().nullable(),
+  completed_at: z.string().nullable(),
+  version: z.number().int(),
+  created_at: z.string(),
+});
+
+// ---------- reminders ----------
+
+export const reminderCreateSchema = z.object({
+  title: z.string().trim().min(1).max(300),
+  scheduled_at: isoInstant,
+  timezone: z.string().max(64).optional(),
+  /** Subset of RRULE: FREQ=DAILY|WEEKLY|MONTHLY|YEARLY with optional INTERVAL. */
+  recurrence_rule: z.string().max(60).nullable().optional(),
+  task_id: uuid.nullable().optional(),
+});
+
+export const reminderUpdateSchema = reminderCreateSchema
+  .omit({ task_id: true })
+  .partial()
+  .extend({ version: z.number().int().positive() });
+
+export const reminderListQuerySchema = z.object({
+  status: z.enum(["active", "completed", "cancelled"]).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
+
+export const reminderSchema = z.object({
+  id: uuid,
+  task_id: uuid.nullable(),
+  title: z.string(),
+  scheduled_at: z.string(),
+  timezone: z.string(),
+  recurrence_rule: z.string().nullable(),
+  next_fire_at: z.string().nullable(),
+  last_fired_at: z.string().nullable(),
+  status: z.enum(["active", "completed", "cancelled"]),
+  version: z.number().int(),
+});
+
+/** Reminders that could not be delivered on WhatsApp are shown in the dashboard instead. */
+export const reminderInboxItemSchema = z.object({
+  id: uuid,
+  reminder_id: uuid,
+  title: z.string(),
+  fire_at: z.string(),
+});
+
+export const notePageSchema = z.object({ items: z.array(noteSchema), next_cursor: z.string().nullable() });
+
+export type NoteCreate = z.infer<typeof noteCreateSchema>;
+export type NoteUpdate = z.infer<typeof noteUpdateSchema>;
+export type NoteListQuery = z.infer<typeof noteListQuerySchema>;
+export type Note = z.infer<typeof noteSchema>;
+export type TaskCreate = z.infer<typeof taskCreateSchema>;
+export type TaskUpdate = z.infer<typeof taskUpdateSchema>;
+export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
+export type Task = z.infer<typeof taskSchema>;
+export type ReminderCreate = z.infer<typeof reminderCreateSchema>;
+export type ReminderUpdate = z.infer<typeof reminderUpdateSchema>;
+export type ReminderListQuery = z.infer<typeof reminderListQuerySchema>;
+export type Reminder = z.infer<typeof reminderSchema>;
+export type ReminderInboxItem = z.infer<typeof reminderInboxItemSchema>;

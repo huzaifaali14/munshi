@@ -42,11 +42,43 @@ export class LinkingService {
   }
 
   async status(userId: string) {
-    const { rows } = await this.pool.query<{ last_inbound_at: Date | null }>(
-      "SELECT last_inbound_at FROM whatsapp_accounts WHERE user_id = $1 AND status = 'verified'",
+    const { rows } = await this.pool.query<{ last_inbound_at: Date | null; reminder_templates: boolean }>(
+      `SELECT a.last_inbound_at,
+              EXISTS (SELECT 1 FROM user_consents c WHERE c.user_id = a.user_id AND c.channel = 'whatsapp'
+                        AND c.purpose = 'reminder_templates' AND c.revoked_at IS NULL) AS reminder_templates
+         FROM whatsapp_accounts a WHERE a.user_id = $1 AND a.status = 'verified'`,
       [userId],
     );
-    return { linked: rows.length > 0, last_inbound_at: rows[0]?.last_inbound_at ?? null };
+    return {
+      linked: rows.length > 0,
+      last_inbound_at: rows[0]?.last_inbound_at?.toISOString() ?? null,
+      reminder_templates: rows[0]?.reminder_templates ?? false,
+    };
+  }
+
+  /** Opt-in to reminder messages sent outside the 24h window (approved template messages). */
+  async setReminderConsent(userId: string, granted: boolean): Promise<void> {
+    await withTransaction(this.pool, async (c) => {
+      const linked = await c.query("SELECT 1 FROM whatsapp_accounts WHERE user_id = $1 AND status = 'verified'", [userId]);
+      if (!linked.rowCount) throw new ConflictException("Link WhatsApp first");
+      if (granted) {
+        await c.query(
+          `INSERT INTO user_consents (user_id, channel, purpose, evidence)
+           SELECT $1, 'whatsapp', 'reminder_templates', '{"via":"dashboard"}'
+            WHERE NOT EXISTS (SELECT 1 FROM user_consents WHERE user_id = $1 AND channel = 'whatsapp' AND purpose = 'reminder_templates' AND revoked_at IS NULL)`,
+          [userId],
+        );
+      } else {
+        await c.query(
+          "UPDATE user_consents SET revoked_at = now() WHERE user_id = $1 AND channel = 'whatsapp' AND purpose = 'reminder_templates' AND revoked_at IS NULL",
+          [userId],
+        );
+      }
+      await c.query(
+        "INSERT INTO audit_logs (user_id, actor_type, action, entity_type, entity_id) VALUES ($1, 'user', $2, 'user', $1)",
+        [userId, granted ? "consent.reminder_templates.granted" : "consent.reminder_templates.revoked"],
+      );
+    });
   }
 
   async unlink(userId: string) {

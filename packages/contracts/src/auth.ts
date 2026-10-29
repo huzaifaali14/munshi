@@ -13,6 +13,7 @@ export type AuthUser = z.infer<typeof authUserSchema>;
 export const whatsappStatusSchema = z.object({
   linked: z.boolean(),
   last_inbound_at: z.string().nullable(),
+  reminder_templates: z.boolean(),
 });
 
 export const linkCodeSchema = z.object({
@@ -23,3 +24,5 @@ export const linkCodeSchema = z.object({
 
 export type WhatsappStatus = z.infer<typeof whatsappStatusSchema>;
 export type LinkCode = z.infer<typeof linkCodeSchema>;
+
+export const whatsappConsentSchema = z.object({ reminder_templates: z.boolean() });
