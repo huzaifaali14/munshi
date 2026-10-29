@@ -15,7 +15,8 @@ export class IngestionService {
     @Inject(INBOUND_QUEUE) private readonly queue: Queue<InboundJob>,
   ) {}
 
-  async ingest(payload: WebhookPayload): Promise<void> {
+  /** `opts.mediaStorageKey` is used by the dev simulator, which stores the file itself instead of via Meta. */
+  async ingest(payload: WebhookPayload, opts: { mediaStorageKey?: string } = {}): Promise<void> {
     for (const entry of payload.entry) {
       for (const change of entry.changes) {
         if (change.field !== "messages") continue;
@@ -23,14 +24,14 @@ export class IngestionService {
         const target = env.WHATSAPP_PHONE_NUMBER_ID;
         if (target && metadata?.phone_number_id && metadata.phone_number_id !== target) continue;
 
-        for (const message of messages ?? []) await this.ingestMessage(message);
+        for (const message of messages ?? []) await this.ingestMessage(message, opts.mediaStorageKey ?? null);
         for (const status of statuses ?? []) await this.applyStatus(status);
       }
     }
   }
 
   /** Durable first: persist with a unique provider id, then enqueue. A replay never creates a second row. */
-  private async ingestMessage(m: InboundMessage): Promise<void> {
+  private async ingestMessage(m: InboundMessage, mediaStorageKey: string | null): Promise<void> {
     const account = await this.pool.query<{ user_id: string }>(
       "SELECT user_id FROM whatsapp_accounts WHERE wa_id = $1 AND status = 'verified'",
       [m.from],
@@ -41,11 +42,11 @@ export class IngestionService {
 
     const inserted = await this.pool.query<{ id: string }>(
       `INSERT INTO inbound_messages
-         (user_id, provider_message_id, wa_id, message_type, text, media_id, reply_to_provider_id, received_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8))
+         (user_id, provider_message_id, wa_id, message_type, text, media_id, media_storage_key, reply_to_provider_id, received_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9))
        ON CONFLICT (provider_message_id) DO NOTHING
        RETURNING id`,
-      [userId, m.id, m.from, m.type, text, media?.id ?? null, m.context?.id ?? null, Number(m.timestamp)],
+      [userId, m.id, m.from, m.type, text, media?.id ?? null, mediaStorageKey, m.context?.id ?? null, Number(m.timestamp)],
     );
 
     let id = inserted.rows[0]?.id;
@@ -70,7 +71,8 @@ export class IngestionService {
       "process",
       { inboundMessageId },
       {
-        jobId: inboundMessageId, // idempotent: the same message cannot be queued twice
+        // Idempotent: the same message cannot be queued twice. A manual retry must remove the old job first.
+        jobId: inboundMessageId,
         attempts: 5,
         backoff: { type: "exponential", delay: 2000 },
         removeOnComplete: { age: 86_400, count: 1000 },

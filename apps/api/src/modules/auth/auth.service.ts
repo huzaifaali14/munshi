@@ -3,6 +3,7 @@ import type { AuthUser } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { env } from "../../config/env";
+import { seedDefaultCategories } from "../finance/default-categories";
 import {
   decodeJwtPayload,
   hashToken,
@@ -86,15 +87,17 @@ export class AuthService {
   }
 
   private async upsertUser(sub: string, email: string, name: string | null): Promise<AuthUser> {
-    const { rows } = await this.pool.query<AuthUser>(
+    const { rows } = await this.pool.query<AuthUser & { created: boolean }>(
       `INSERT INTO users (google_sub, email, name) VALUES ($1, $2, $3)
        ON CONFLICT (google_sub) DO UPDATE SET email = EXCLUDED.email, name = EXCLUDED.name, updated_at = now()
        WHERE users.deleted_at IS NULL
-       RETURNING id, email, name, timezone, default_currency`,
+       RETURNING id, email, name, timezone, default_currency, (xmax = 0) AS created`,
       [sub, email, name],
     );
     if (!rows[0]) throw new UnauthorizedException("Account is deleted");
-    return rows[0];
+    const { created, ...user } = rows[0];
+    if (created) await seedDefaultCategories(this.pool, user.id);
+    return user;
   }
 
   async createSession(userId: string, userAgent: string | undefined): Promise<string> {

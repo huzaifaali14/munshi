@@ -30,6 +30,15 @@ const envSchema = z.object({
   WHATSAPP_DISPLAY_NUMBER: optional,
   GRAPH_API_VERSION: z.string().default("v21.0"),
 
+  // Receipt extraction. "mock" reads the extraction JSON from the image caption ("mock:{...}") for local
+  // development and is refused in production. Real providers plug in behind AiExtractionService.
+  AI_PROVIDER: z.enum(["mock"]).optional(),
+  DAILY_AI_CALL_LIMIT: z.coerce.number().int().positive().default(100),
+
+  // Private object storage. Local disk for development; an S3-compatible driver replaces it in deployment.
+  STORAGE_DIR: z.string().default(".data/storage"),
+  MAX_MEDIA_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
+
   // Phone numbers: AES-256-GCM key (32 bytes, base64) and HMAC pepper for lookups.
   PHONE_ENCRYPTION_KEY: optional,
   PHONE_HASH_PEPPER: optional,
