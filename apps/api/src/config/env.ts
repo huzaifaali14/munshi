@@ -5,6 +5,8 @@ import { z } from "zod";
 // dist/config (or src/config) -> repo root
 dotenv.config({ path: path.resolve(__dirname, "../../../../.env") });
 
+const optional = z.string().min(1).optional();
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
@@ -13,11 +15,24 @@ const envSchema = z.object({
   REDIS_URL: z.string().min(1),
 
   // Google sign-in is optional at boot so the API runs without credentials; auth routes return 503 until set.
-  GOOGLE_CLIENT_ID: z.string().min(1).optional(),
-  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  GOOGLE_CLIENT_ID: optional,
+  GOOGLE_CLIENT_SECRET: optional,
   GOOGLE_REDIRECT_URI: z.string().url().default("http://localhost:4000/api/v1/auth/google/callback"),
   SESSION_COOKIE_NAME: z.string().min(1).default("munshi_session"),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+
+  // WhatsApp Cloud API. Webhook routes return 503 until verify token and app secret are set;
+  // outgoing messages are recorded but not sent until the access token and phone number id are set.
+  WHATSAPP_VERIFY_TOKEN: optional,
+  WHATSAPP_APP_SECRET: optional,
+  WHATSAPP_ACCESS_TOKEN: optional,
+  WHATSAPP_PHONE_NUMBER_ID: optional,
+  WHATSAPP_DISPLAY_NUMBER: optional,
+  GRAPH_API_VERSION: z.string().default("v21.0"),
+
+  // Phone numbers: AES-256-GCM key (32 bytes, base64) and HMAC pepper for lookups.
+  PHONE_ENCRYPTION_KEY: optional,
+  PHONE_HASH_PEPPER: optional,
 });
 
 export type Env = z.infer<typeof envSchema>;
