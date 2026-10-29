@@ -1,53 +1,46 @@
 import { cookies } from "next/headers";
-import { authUserSchema, healthResponseSchema, type AuthUser } from "@munshi/contracts";
-import { LogoutButton } from "./logout-button";
+import { redirect } from "next/navigation";
+import { authUserSchema, healthResponseSchema } from "@munshi/contracts";
+import { API } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1";
-
-async function getApiStatus(): Promise<"up" | "down"> {
-  try {
-    const res = await fetch(`${API}/health/ready`, { cache: "no-store" });
-    return healthResponseSchema.parse(await res.json()).status === "ok" ? "up" : "down";
-  } catch {
-    return "down";
-  }
-}
-
-async function getUser(): Promise<AuthUser | null> {
+async function isSignedIn(): Promise<boolean> {
   const cookie = (await cookies()).toString();
-  if (!cookie) return null;
+  if (!cookie) return false;
   try {
     const res = await fetch(`${API}/auth/me`, { cache: "no-store", headers: { cookie } });
-    return res.ok ? authUserSchema.parse(await res.json()) : null;
+    return res.ok && authUserSchema.safeParse(await res.json()).success;
   } catch {
-    return null;
+    return false;
   }
 }
 
-export default async function Home() {
-  const [api, user] = await Promise.all([getApiStatus(), getUser()]);
+async function apiIsUp(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API}/health/ready`, { cache: "no-store" });
+    return healthResponseSchema.parse(await res.json()).status === "ok";
+  } catch {
+    return false;
+  }
+}
+
+export default async function Home({ searchParams }: { searchParams: Promise<{ auth_error?: string }> }) {
+  if (await isSignedIn()) redirect("/expenses");
+  const [{ auth_error }, up] = await Promise.all([searchParams, apiIsUp()]);
+
   return (
-    <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-4 px-4">
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-5 px-4">
       <h1 className="text-4xl font-semibold tracking-tight">Munshi</h1>
-      <p className="text-stone-600">Your WhatsApp-first personal scribe.</p>
-      {user ? (
-        <div className="flex items-center gap-3">
-          <span className="text-sm">Signed in as {user.name ?? user.email}</span>
-          <LogoutButton apiUrl={API} />
-        </div>
-      ) : (
-        <a
-          href={`${API}/auth/google`}
-          className="w-fit rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700"
-        >
-          Sign in with Google
-        </a>
-      )}
-      <p className="text-sm">
-        API: <span className={api === "up" ? "text-emerald-700" : "text-red-700"}>{api}</span>
-      </p>
+      <p className="text-stone-600">Send receipts, notes and reminders on WhatsApp. They land here, organized.</p>
+      {auth_error && <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">Sign-in failed. Please try again.</p>}
+      <a
+        href={`${API}/auth/google`}
+        className="w-fit rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700"
+      >
+        Sign in with Google
+      </a>
+      {!up && <p className="text-sm text-red-700">The service is unavailable right now.</p>}
     </main>
   );
 }

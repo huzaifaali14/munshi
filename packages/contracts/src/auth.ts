@@ -9,3 +9,17 @@ export const authUserSchema = z.object({
 });
 
 export type AuthUser = z.infer<typeof authUserSchema>;
+
+export const whatsappStatusSchema = z.object({
+  linked: z.boolean(),
+  last_inbound_at: z.string().nullable(),
+});
+
+export const linkCodeSchema = z.object({
+  code: z.string(),
+  expires_in_seconds: z.number().int().positive(),
+  business_number: z.string().nullable(),
+});
+
+export type WhatsappStatus = z.infer<typeof whatsappStatusSchema>;
+export type LinkCode = z.infer<typeof linkCodeSchema>;

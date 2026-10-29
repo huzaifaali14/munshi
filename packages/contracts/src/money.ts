@@ -21,3 +21,23 @@ export function formatMinor(amountMinor: number, currency: string, exponent: num
   const fraction = exponent > 0 ? `.${String(abs % divisor).padStart(exponent, "0")}` : "";
   return `${negative ? "-" : ""}${currency} ${whole}${fraction}`;
 }
+
+/** Minor-unit digits per supported currency; mirrors the `currencies` table seed. */
+export const CURRENCY_EXPONENTS: Record<string, number> = {
+  PKR: 2, USD: 2, EUR: 2, GBP: 2, AED: 2, SAR: 2, INR: 2, CAD: 2, AUD: 2, CNY: 2, TRY: 2, QAR: 2, OMR: 3, KWD: 3, BHD: 3, JPY: 0,
+};
+
+export function formatMoney(amountMinor: number, currency: string): string {
+  return formatMinor(amountMinor, currency, CURRENCY_EXPONENTS[currency] ?? 2);
+}
+
+/** "4,250.50" -> 425050. Returns null for anything that is not a plain positive amount with valid precision. */
+export function parseMajor(input: string, exponent: number): number | null {
+  const cleaned = input.trim().replace(/,/g, "");
+  const m = cleaned.match(/^(\d+)(?:\.(\d*))?$/);
+  if (!m) return null;
+  const fraction = m[2] ?? "";
+  if (fraction.length > exponent) return null;
+  const minor = Number(m[1] + fraction.padEnd(exponent, "0"));
+  return Number.isSafeInteger(minor) && minor > 0 ? minor : null;
+}

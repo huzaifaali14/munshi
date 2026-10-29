@@ -98,6 +98,8 @@ export const incomeSchema = z.object({
 
 export const categorySchema = z.object({ id: uuid, name: z.string(), kind: z.enum(["expense", "income"]) });
 
+export const categoryListSchema = z.array(categorySchema);
+
 export const pageSchema = <T extends z.ZodTypeAny>(item: T) =>
   z.object({ items: z.array(item), next_cursor: z.string().nullable() });
 

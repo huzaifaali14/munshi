@@ -13,6 +13,7 @@ export function LogoutButton({ apiUrl }: { apiUrl: string }) {
       await fetch(`${apiUrl}/auth/logout`, { method: "POST", credentials: "include" });
     } finally {
       setBusy(false);
+      router.push("/");
       router.refresh();
     }
   }
