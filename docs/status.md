@@ -21,7 +21,7 @@ Everything below was verified against a local stack with simulated WhatsApp and 
 | AC-11 | One user cannot reach another's records, files or exports | Verified for every API area plus row-level security tests. |
 | AC-12 | Failed jobs visible, retryable, monitored | Visible and retryable: verified. **Monitoring and alerting: open.** |
 | AC-13 | Export and account deletion | Verified, including purge after retention. Export is JSON data only (receipt images stay in the app). |
-| AC-14 | Webhook, auth, authz, upload and rate-limit security tests | Signatures, auth, authz, upload type/size and rate limits verified. **Open:** prompt-injection tests (needs a real model), security headers, independent security review. |
+| AC-14 | Webhook, auth, authz, upload and rate-limit security tests | Signatures, auth, authz, upload type/size and rate limits verified. Security headers (API and web) are set. **Open:** prompt-injection tests (needs a real model), a full nonce-based CSP for the web app, independent security review. |
 | AC-15 | Out-of-window messages use approved templates and consent | Built and verified in the database path; template not yet approved by Meta. |
 
 Additions from the plan review:
@@ -46,7 +46,7 @@ Additions from the plan review:
 - **Real AI provider** for receipt extraction and free-form routing. Both sit behind `AiExtractionService` / `AiRouterService`; only a mock and a deterministic command parser exist.
 - **Evaluation harness and labeled receipt set**, which gate any automatic saving in production.
 - **Monitoring**, backups and restore drills, load tests.
-- **Security headers** on API and web, dark mode in the dashboard, and the Drizzle table definitions (queries are plain SQL; run `drizzle-kit pull` when typed queries are wanted).
+- Dark mode in the dashboard, and the Drizzle table definitions (queries are plain SQL; run `drizzle-kit pull` when typed queries are wanted).
 
 ## Decisions needed before launch
 
