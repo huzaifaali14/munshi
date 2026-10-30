@@ -26,7 +26,7 @@ async function apiIsUp(): Promise<boolean> {
 }
 
 export default async function Home({ searchParams }: { searchParams: Promise<{ auth_error?: string }> }) {
-  if (await isSignedIn()) redirect("/expenses");
+  if (await isSignedIn()) redirect("/overview");
   const [{ auth_error }, up] = await Promise.all([searchParams, apiIsUp()]);
 
   return (

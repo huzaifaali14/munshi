@@ -123,3 +123,18 @@ export type ReminderUpdate = z.infer<typeof reminderUpdateSchema>;
 export type ReminderListQuery = z.infer<typeof reminderListQuerySchema>;
 export type Reminder = z.infer<typeof reminderSchema>;
 export type ReminderInboxItem = z.infer<typeof reminderInboxItemSchema>;
+
+/** An inbound WhatsApp message that did not finish cleanly. */
+export const processedMessageSchema = z.object({
+  id: uuid,
+  received_at: z.string(),
+  message_type: z.string(),
+  status: z.string(),
+  error: z.string().nullable(),
+  preview: z.string().nullable(),
+});
+export const processedMessageListSchema = z.array(processedMessageSchema);
+export const reminderListSchema = z.array(reminderSchema);
+export const reminderInboxListSchema = z.array(reminderInboxItemSchema);
+export const taskListSchema = z.array(taskSchema);
+export type ProcessedMessage = z.infer<typeof processedMessageSchema>;

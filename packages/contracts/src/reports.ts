@@ -134,3 +134,6 @@ export type SavingsGoalCreate = z.infer<typeof savingsGoalCreateSchema>;
 export type SavingsGoalUpdate = z.infer<typeof savingsGoalUpdateSchema>;
 export type SavingsContribution = z.infer<typeof savingsContributionSchema>;
 export type SavingsGoal = z.infer<typeof savingsGoalSchema>;
+
+export const budgetListSchema = z.array(budgetSchema);
+export const savingsGoalListSchema = z.array(savingsGoalSchema);

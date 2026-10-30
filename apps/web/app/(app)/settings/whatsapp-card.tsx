@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { linkCodeSchema, type LinkCode, type WhatsappStatus } from "@munshi/contracts";
+import { api } from "../../../lib/client";
 
 export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; apiUrl: string }) {
   const router = useRouter();
@@ -23,6 +24,15 @@ export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; api
     } finally {
       setBusy(false);
     }
+  }
+
+  async function setConsent(granted: boolean) {
+    setBusy(true);
+    setError(null);
+    const res = await api("/whatsapp/consents", "PATCH", { reminder_templates: granted });
+    setBusy(false);
+    if (!res.ok) return setError("Could not update this setting. Please try again.");
+    router.refresh();
   }
 
   async function unlink() {
@@ -46,6 +56,18 @@ export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; api
       {initial.linked ? (
         <>
           <p className="text-sm text-emerald-800">Linked. Send receipts, notes and reminders to Munshi on WhatsApp.</p>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={initial.reminder_templates}
+              disabled={busy}
+              onChange={(e) => void setConsent(e.target.checked)}
+            />
+            <span>
+              Send reminders even when I haven&apos;t messaged in the last 24 hours. WhatsApp only allows this with a pre-approved template message, so it needs your OK.
+            </span>
+          </label>
           <button onClick={unlink} disabled={busy} className="rounded-md border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
             Unlink
           </button>
