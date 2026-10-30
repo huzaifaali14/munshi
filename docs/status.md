@@ -38,10 +38,10 @@ Additions from the plan review:
 
 ## Specified modules not built
 
-- **Document vault**: upload/list/search/edit/download/delete API built and smoke-tested (`scripts/smoke/documents.py`); no dashboard UI yet. Text extraction (OCR) and expiry reminders are open.
-- **Search UI.** `POST /search` (notes, tasks, expenses, income) works and is tested; the dashboard has no search box yet.
+- **Document vault**: upload/list/search/edit/download/delete API built and smoke-tested (`scripts/smoke/documents.py`); dashboard page built (upload, edit, download, delete) and checked in a browser; documents are included in search. Text extraction (OCR) and expiry reminders are open.
+- **Search UI**: `/search` page built (notes, tasks, expenses, income, documents), checked in a browser only for the empty-result path; results rendering was not viewed.
 - **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
-- **Recurring rules**: worker and API built and smoke-tested (`scripts/smoke/recurring.py`); no dashboard UI yet. Still deferred: **transfers/accounts** (deferred by the specification).
+- **Recurring rules**: worker and API built and smoke-tested (`scripts/smoke/recurring.py`); dashboard section on the Income page renders but the create/pause/delete buttons were not clicked through in a browser. Still deferred: **transfers/accounts** (deferred by the specification).
 - **PDF reports.** CSV export of transactions works (`GET /reports/export.csv`, formula-injection safe) and is linked from Expenses.
 - **OpenAI provider** (`AI_PROVIDER=openai`, `OPENAI_API_KEY`, `OPENAI_MODEL`) is implemented behind `AiExtractionService` / `AiRouterService` and unit-tested with a stubbed client. **Never called against the real API**: the prompts, the model's accuracy, confidence thresholds and cost accounting (`cost_micros` is 0) are unvalidated. A labeled receipt set and injection tests against the live model are open.
 - **Evaluation harness and labeled receipt set**, which gate any automatic saving in production.

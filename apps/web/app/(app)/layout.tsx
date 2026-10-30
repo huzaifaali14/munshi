@@ -20,8 +20,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             ["/expenses", "Expenses"],
             ["/income", "Income"],
             ["/notes", "Notes"],
+            ["/documents", "Documents"],
             ["/tasks", "Tasks"],
             ["/budgets", "Budgets"],
+            ["/search", "Search"],
             ["/settings", "Settings"],
           ].map(([href, label]) => (
             <Link key={href} href={href!} className="text-sm text-stone-600 hover:text-stone-900">

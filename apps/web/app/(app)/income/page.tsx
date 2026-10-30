@@ -1,16 +1,18 @@
-import { authUserSchema, categoryListSchema, formatMoney, incomeSchema, pageSchema } from "@munshi/contracts";
+import { authUserSchema, categoryListSchema, formatMoney, incomeSchema, pageSchema, recurringListSchema } from "@munshi/contracts";
 import { ActionButton } from "../../../components/forms";
 import { dangerBtn } from "../../../lib/styles";
 import { apiGet } from "../../../lib/api";
 import { formatDate } from "../../../lib/format";
 import { IncomeForm } from "./income-form";
+import { RecurringForm, RecurringList } from "./recurring";
 
 export default async function IncomePage({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
   const { cursor } = await searchParams;
-  const [page, categories, me] = await Promise.all([
+  const [page, categories, me, recurring] = await Promise.all([
     apiGet(`/income?limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, pageSchema(incomeSchema)),
     apiGet("/categories?kind=income", categoryListSchema),
     apiGet("/auth/me", authUserSchema),
+    apiGet("/recurring", recurringListSchema),
   ]);
 
   return (
@@ -45,6 +47,13 @@ export default async function IncomePage({ searchParams }: { searchParams: Promi
           Next page
         </a>
       )}
+
+      <section className="space-y-3" aria-label="Recurring">
+        <h2 className="text-lg font-semibold tracking-tight">Recurring</h2>
+        <p className="text-sm text-stone-600">Salary, rent and other regular items are added automatically on their date.</p>
+        <RecurringForm defaultCurrency={me.default_currency} />
+        {recurring.length > 0 && <RecurringList items={recurring} />}
+      </section>
     </main>
   );
 }

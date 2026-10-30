@@ -48,6 +48,8 @@ s, b, _ = req("PATCH", f"/documents/{d['id']}", A, {})
 check("empty update rejected", s == 400, str(s))
 s, b, _ = req("GET", "/documents?q=passport", A); check("search by title", len(j(b)) == 1)
 s, b, _ = req("GET", "/documents?q=nothingmatches", A); check("search no match", j(b) == [])
+s, b, _ = req("POST", "/search", A, {"q": "passport", "types": ["documents"]}); check("cross-data search finds the document", s == 200 and [r["type"] for r in j(b)["results"]] == ["document"], str(j(b)))
+s, b, _ = req("POST", "/search", Bt, {"q": "passport", "types": ["documents"]}); check("search does not leak to other users", j(b)["results"] == [], str(j(b)))
 s, b, _ = req("GET", "/documents?type=warranty", A); check("filter by type", j(b) == [])
 
 s, b, h = req("GET", f"/documents/{d['id']}/file", A)

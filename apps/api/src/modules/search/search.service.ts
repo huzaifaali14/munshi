@@ -19,7 +19,7 @@ export class SearchService {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
   async search(userId: string, req: SearchRequest): Promise<SearchResult[]> {
-    const types = new Set(req.types ?? ["notes", "tasks", "expenses", "income"]);
+    const types = new Set(req.types ?? ["notes", "tasks", "expenses", "income", "documents"]);
     return withUserScope(this.pool, userId, async (c) => {
       const out: SearchResult[] = [];
 
@@ -41,6 +41,16 @@ export class SearchService {
           [userId, like(req.q), req.limit],
         );
         out.push(...rows.map((r): SearchResult => ({ type: "task", id: r.id, title: r.title, snippet: r.description ? clip(r.description, 140) : null, date: r.due_at?.toISOString() ?? null })));
+      }
+
+      if (types.has("documents")) {
+        const { rows } = await c.query<{ id: string; title: string | null; filename: string | null; document_type: string | null; created_at: Date }>(
+          `SELECT id, title, filename, document_type, created_at FROM documents
+            WHERE user_id = $1 AND deleted_at IS NULL AND status = 'ready' AND search @@ websearch_to_tsquery('english', $2)
+            ORDER BY ts_rank(search, websearch_to_tsquery('english', $2)) DESC LIMIT $3`,
+          [userId, req.q, req.limit],
+        );
+        out.push(...rows.map((r): SearchResult => ({ type: "document", id: r.id, title: r.title ?? r.filename ?? "Untitled", snippet: r.document_type, date: r.created_at.toISOString() })));
       }
 
       for (const [key, type] of [["expenses", "expense"], ["income", "income"]] as const) {

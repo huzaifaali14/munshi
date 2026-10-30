@@ -143,5 +143,7 @@ export const recurringSchema = z.object({
   active: z.boolean(),
 });
 
+export const recurringListSchema = z.array(recurringSchema);
+
 export type RecurringCreate = z.infer<typeof recurringCreateSchema>;
 export type Recurring = z.infer<typeof recurringSchema>;

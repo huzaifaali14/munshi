@@ -29,3 +29,17 @@ export async function apiGetOrNull<T>(path: string, schema: Parser<T>): Promise<
   if (!res.ok) throw new Error(`API ${res.status} for ${path}`);
   return schema.parse(await res.json());
 }
+
+/** Server-side POST for read-only endpoints that take a body (search). Same auth handling as apiGet. */
+export async function apiPost<T>(path: string, body: unknown, schema: Parser<T>): Promise<T> {
+  const cookie = (await cookies()).toString();
+  const res = await fetch(`${SERVER_API}${path}`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { cookie, "content-type": "application/json", origin: process.env.WEB_ORIGIN ?? "http://localhost:3000" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) redirect("/");
+  if (!res.ok) throw new Error(`API ${res.status} for ${path}`);
+  return schema.parse(await res.json());
+}

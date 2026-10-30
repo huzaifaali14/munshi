@@ -143,12 +143,12 @@ export type ProcessedMessage = z.infer<typeof processedMessageSchema>;
 
 export const searchRequestSchema = z.object({
   q: z.string().trim().min(2).max(200),
-  types: z.array(z.enum(["notes", "tasks", "expenses", "income"])).min(1).optional(),
+  types: z.array(z.enum(["notes", "tasks", "expenses", "income", "documents"])).min(1).optional(),
   limit: z.number().int().min(1).max(20).default(5),
 });
 
 export const searchResultSchema = z.object({
-  type: z.enum(["note", "task", "expense", "income"]),
+  type: z.enum(["note", "task", "expense", "income", "document"]),
   id: uuid,
   title: z.string(),
   snippet: z.string().nullable(),
@@ -173,6 +173,8 @@ export const documentSchema = z.object({
   expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
   created_at: z.string(),
 });
+
+export const documentListSchema = z.array(documentSchema);
 
 export const documentUpdateSchema = z
   .object({
