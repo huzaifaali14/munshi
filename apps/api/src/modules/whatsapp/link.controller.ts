@@ -1,3 +1,4 @@
+import { Throttle } from "@nestjs/throttler";
 import { Body, Controller, Delete, Get, HttpCode, Patch, Post, UseGuards } from "@nestjs/common";
 import { whatsappConsentSchema, type AuthUser } from "@munshi/contracts";
 import { parseOrThrow } from "../../common/validation";
@@ -14,6 +15,7 @@ export class LinkController {
     return this.linking.status(user.id);
   }
 
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("link-code")
   @HttpCode(200)
   linkCode(@CurrentUser() user: AuthUser) {

@@ -15,6 +15,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
+import { SkipThrottle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { StorageService } from "../../common/storage/storage.module";
@@ -34,6 +35,8 @@ const simulateSchema = z
   })
   .refine((v) => v.text || v.image_base64, "text or image_base64 required");
 
+// Meta retries and bursts are legitimate; the signature check is the gate here.
+@SkipThrottle()
 @Controller("webhooks/whatsapp")
 export class WebhookController {
   private readonly log = new Logger(WebhookController.name);

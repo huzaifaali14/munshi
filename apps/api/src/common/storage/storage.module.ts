@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Global, Module } from "@nestjs/common";
 import { env } from "../../config/env";
@@ -36,7 +36,16 @@ export class LocalStorageService extends StorageService {
   }
 
   async delete(key: string) {
-    return rm(this.resolve(key), { force: true });
+    const file = this.resolve(key);
+    await rm(file, { force: true });
+    // Remove directories left empty (e.g. a per-user folder) so deletion leaves no trace of the owner.
+    for (let dir = path.dirname(file); dir.startsWith(this.root + path.sep); dir = path.dirname(dir)) {
+      try {
+        await rmdir(dir);
+      } catch {
+        break; // not empty, or already gone
+      }
+    }
   }
 }
 

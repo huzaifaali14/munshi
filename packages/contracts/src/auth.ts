@@ -26,3 +26,13 @@ export type WhatsappStatus = z.infer<typeof whatsappStatusSchema>;
 export type LinkCode = z.infer<typeof linkCodeSchema>;
 
 export const whatsappConsentSchema = z.object({ reminder_templates: z.boolean() });
+
+export const accountDeleteSchema = z.object({ confirm: z.literal("DELETE") });
+
+export const exportSchema = z.object({
+  id: z.string().uuid(),
+  status: z.enum(["queued", "ready", "failed"]),
+  created_at: z.string(),
+  expires_at: z.string().nullable(),
+});
+export type ExportJob = z.infer<typeof exportSchema>;

@@ -1,4 +1,5 @@
 import { BadRequestException, Controller, Get, HttpCode, Post, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import type { CookieOptions, Request, Response } from "express";
 import type { AuthUser } from "@munshi/contracts";
 import { env } from "../../config/env";
@@ -14,6 +15,7 @@ const baseCookie: CookieOptions = { httpOnly: true, secure: isProd, sameSite: "l
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Get("google")
   google(@Res() res: Response) {
     const { url, cookie } = this.auth.startGoogleLogin();
@@ -21,6 +23,7 @@ export class AuthController {
     res.redirect(url);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Get("google/callback")
   async callback(
     @Query("code") code: string | undefined,

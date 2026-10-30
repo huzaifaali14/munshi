@@ -10,6 +10,8 @@ const optional = z.string().min(1).optional();
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().positive().default(4000),
+  /** Number of reverse proxies in front of the API (so rate limits see the real client IP). */
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   WEB_ORIGIN: z.string().url().default("http://localhost:3000"),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
@@ -20,6 +22,8 @@ const envSchema = z.object({
   GOOGLE_REDIRECT_URI: z.string().url().default("http://localhost:4000/api/v1/auth/google/callback"),
   SESSION_COOKIE_NAME: z.string().min(1).default("munshi_session"),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
+  /** Deleted accounts are kept this long (recoverable by support) before their data and files are purged. */
+  ACCOUNT_RETENTION_DAYS: z.coerce.number().int().min(0).default(30),
 
   // WhatsApp Cloud API. Webhook routes return 503 until verify token and app secret are set;
   // outgoing messages are recorded but not sent until the access token and phone number id are set.

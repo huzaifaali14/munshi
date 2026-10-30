@@ -8,11 +8,13 @@ import { IngestionService } from "./ingestion.service";
 import { LinkController } from "./link.controller";
 import { LinkingService } from "./linking.service";
 import { MediaService } from "./media.service";
+import { MessagesController } from "./messages.controller";
+import { MessagesService } from "./messages.service";
 import { WebhookController } from "./webhook.controller";
 
 @Module({
   imports: [AuthModule, FinanceModule, MessagingModule, OrchestrationModule],
-  controllers: [WebhookController, LinkController],
-  providers: [IngestionService, LinkingService, MediaService, InboundProcessor],
+  controllers: [WebhookController, LinkController, MessagesController],
+  providers: [IngestionService, LinkingService, MediaService, MessagesService, InboundProcessor],
 })
 export class WhatsappModule {}
