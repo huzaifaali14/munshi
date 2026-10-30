@@ -28,8 +28,8 @@ Additions from the plan review:
 
 | ID | Criterion | Status |
 |---|---|---|
-| AC-16 | Per-user ordering; a correction applies to the intended record | Ordering: built (advisory lock), **not concurrency-tested**. Reply-bound corrections: **open**. |
-| AC-17 | "Undo" and corrections by replying on WhatsApp | **Open.** Corrections work in the dashboard. |
+| AC-16 | Per-user ordering; a correction applies to the intended record | Verified: strict arrival order (sequence number, delayed turn-taking) with a rapid send/undo stress test; corrections and undo target the replied-to message, else the latest recent save. |
+| AC-17 | "Undo" and corrections by replying on WhatsApp | Verified: `undo`, `that was 3500`, multi-action undo, reverting a correction, 10-minute window. |
 | AC-18 | Voice notes | **Open.** (Language scope was reduced to English.) |
 | AC-19 | Reminder fallback when the window is closed and no template | Verified. |
 | AC-20 | Per-user AI spend cap with graceful fallback | Call-count cap verified. A cost-based cap is **open**. |
@@ -41,7 +41,6 @@ Additions from the plan review:
 - **Document vault** (upload, text extraction, expiry reminders). Tables exist; no API or UI.
 - **Cross-data search** (`POST /search`). Notes have full-text search; nothing spans everything.
 - **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
-- **Reply-bound undo/correction** on WhatsApp.
 - **Recurring income** (table exists, no worker) and **transfers/accounts** (deferred by the specification).
 - **CSV/PDF report export.**
 - **Real AI provider** for receipt extraction and free-form routing. Both sit behind `AiExtractionService` / `AiRouterService`; only a mock and a deterministic command parser exist.

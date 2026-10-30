@@ -32,6 +32,8 @@ const simulateSchema = z
     /** Base64 image; `text` becomes its caption. */
     image_base64: z.string().min(1).optional(),
     id: z.string().min(1).optional(),
+    /** Provider id of the message being replied to (WhatsApp "reply" context). */
+    reply_to: z.string().min(1).optional(),
   })
   .refine((v) => v.text || v.image_base64, "text or image_base64 required");
 
@@ -92,7 +94,12 @@ export class WebhookController {
       mediaStorageKey = `sim/${id}`;
       await this.storage.put(mediaStorageKey, Buffer.from(input.image_base64, "base64"));
     }
-    const base = { from: input.from, id, timestamp: String(Math.floor(Date.now() / 1000)) };
+    const base = {
+      from: input.from,
+      id,
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      ...(input.reply_to ? { context: { id: input.reply_to } } : {}),
+    };
     const message = input.image_base64
       ? { ...base, type: "image", image: { id, caption: input.text } }
       : { ...base, type: "text", text: { body: input.text! } };

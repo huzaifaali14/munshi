@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from "@nestjs/common";
-import { Worker } from "bullmq";
+import { DelayedError, Worker } from "bullmq";
 import type IORedis from "ioredis";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
@@ -21,12 +21,16 @@ interface InboundRow {
   message_type: string;
   media_id: string | null;
   media_storage_key: string | null;
+  reply_to_provider_id: string | null;
   status: string;
 }
 
 type FinalStatus = "done" | "needs_review" | "failed";
 
 const SWEEP_INTERVAL_MS = 60_000;
+const TURN_RETRY_MS = 300;
+/** An earlier message stuck for longer than this no longer blocks the ones behind it. */
+const TURN_STALE_MINUTES = 5;
 
 const MEDIA_REJECTED_REPLY: Record<string, string> = {
   too_large: "That file is too large. Please send a smaller photo.",
@@ -52,10 +56,19 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   ) {}
 
   onModuleInit() {
-    this.worker = new Worker<InboundJob>(INBOUND_QUEUE_NAME, (job) => this.process(job.data.inboundMessageId), {
-      connection: this.redis,
-      concurrency: 5,
-    });
+    this.worker = new Worker<InboundJob>(
+      INBOUND_QUEUE_NAME,
+      async (job, token) => {
+        // A user's messages run strictly in arrival order. A message that is not next yet goes back to the
+        // queue for a moment instead of holding a worker slot, so it can never starve the one it waits for.
+        if (await this.mustWait(job.data.inboundMessageId)) {
+          await job.moveToDelayed(Date.now() + TURN_RETRY_MS, token);
+          throw new DelayedError();
+        }
+        return this.process(job.data.inboundMessageId);
+      },
+      { connection: this.redis, concurrency: 5 },
+    );
     this.worker.on("failed", (job, err) => this.log.error(`job ${job?.id} failed: ${err.message}`));
 
     this.sweeper = setInterval(() => void this.sweep().catch((e) => this.log.error(`sweep: ${e.message}`)), SWEEP_INTERVAL_MS);
@@ -75,9 +88,22 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     for (const r of rows) await this.ingestion.enqueue(r.id);
   }
 
+  /** True while an earlier message from the same user is still waiting or running. */
+  private async mustWait(inboundMessageId: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
+      `SELECT 1 FROM inbound_messages me
+        WHERE me.id = $1 AND me.user_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM inbound_messages e
+                       WHERE e.user_id = me.user_id AND e.seq < me.seq AND e.status IN ('received', 'processing')
+                         AND e.received_at > now() - make_interval(mins => $2))`,
+      [inboundMessageId, TURN_STALE_MINUTES],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
   async process(inboundMessageId: string): Promise<void> {
     const { rows } = await this.pool.query<InboundRow>(
-      "SELECT id, user_id, wa_id, text, message_type, media_id, media_storage_key, status FROM inbound_messages WHERE id = $1",
+      "SELECT id, user_id, wa_id, text, message_type, media_id, media_storage_key, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
       [inboundMessageId],
     );
     const msg = rows[0];
@@ -116,7 +142,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     if (msg.message_type === "image") return this.handleReceiptImage(msg, userId);
 
     if (msg.message_type === "text" && msg.text) {
-      const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text });
+      const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text, replyToProviderId: msg.reply_to_provider_id });
       await this.finish(msg.id, result.status, result.error);
       return this.reply(userId, msg, result.reply);
     }

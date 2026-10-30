@@ -11,17 +11,17 @@ export function shiftDecimal(value: string, zeros: number): string {
 }
 
 const SUFFIX_ZEROS: Record<string, number> = { k: 3, lakh: 5, lac: 5, m: 6 };
-const AMOUNT = String.raw`(\d[\d,]*(?:\.\d+)?)(?:\s?(k|lakh|lac|m)\b)?`;
+export const AMOUNT = String.raw`(\d[\d,]*(?:\.\d+)?)(?:\s?(k|lakh|lac|m)\b)?`;
 const CURRENCY_WORDS: Record<string, string> = { rs: "PKR", rupees: "PKR", rupee: "PKR", dollars: "USD", dollar: "USD" };
-const CURRENCY = String.raw`(?:\s*(${Object.keys(CURRENCY_EXPONENTS).join("|")}|rs\.?|rupees?|dollars?)\b\.?)?`;
+export const CURRENCY = String.raw`(?:\s*(${Object.keys(CURRENCY_EXPONENTS).join("|")}|rs\.?|rupees?|dollars?)\b\.?)?`;
 
-function toMinor(amount: string, suffix: string | undefined, currency: string): number | null {
+export function toMinor(amount: string, suffix: string | undefined, currency: string): number | null {
   const plain = amount.replace(/,/g, "");
   const shifted = suffix ? shiftDecimal(plain, SUFFIX_ZEROS[suffix.toLowerCase()]!) : plain;
   return parseMajor(shifted, CURRENCY_EXPONENTS[currency] ?? 2);
 }
 
-function currencyOf(word: string | undefined, fallback: string): string {
+export function currencyOf(word: string | undefined, fallback: string): string {
   if (!word) return fallback;
   const w = word.toLowerCase().replace(/\.$/, "");
   return CURRENCY_WORDS[w] ?? w.toUpperCase();

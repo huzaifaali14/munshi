@@ -1,9 +1,10 @@
-import { HttpException, Inject, Injectable, Logger } from "@nestjs/common";
+import { HttpException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { formatMoney, intentActionSchema, type IntentAction } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
+import { AMOUNT, CURRENCY, currencyOf, toMinor } from "../ai/rule-router";
 import { ReportsService } from "../finance/reports.service";
 import { TransactionsService } from "../finance/transactions.service";
 import { NotesService } from "../organizer/notes.service";
@@ -15,6 +16,33 @@ export interface OrchestrationInput {
   inboundMessageId: string;
   userId: string;
   text: string;
+  /** Provider id of the bot message the user replied to, if any. */
+  replyToProviderId?: string | null;
+}
+
+/** What a correction changed, kept so "undo" can put it back. */
+interface CorrectionPayload {
+  type: "correct";
+  transaction_id: string;
+  tx_type: "expense" | "income";
+  previous: { amount_minor: number; currency: string };
+  reverted?: boolean;
+}
+
+interface Target {
+  inboundId: string;
+  entities: Entity[];
+  ageMinutes: number;
+  /** Set when the target message was itself a correction (undo reverts it instead of deleting). */
+  correction?: CorrectionPayload;
+}
+
+interface Entity {
+  kind: "transaction" | "note" | "task" | "reminder";
+  id: string;
+  /** For transactions: expense or income. */
+  txType?: "expense" | "income";
+  label: string;
 }
 
 export interface OrchestrationResult {
@@ -47,6 +75,8 @@ const HELP_TEXT =
 const PENDING_TTL_MINUTES = 15;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
+const UNDO_WINDOW_MINUTES = 10;
+const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
 
 const isDateAction = (a: IntentAction): a is Extract<IntentAction, { type: "task.create" | "reminder.create" }> =>
   a.type === "reminder.create" || (a.type === "task.create" && !!a.payload.due_expression);
@@ -81,6 +111,11 @@ export class OrchestratorService {
     if (/^help$/i.test(text)) return this.done(HELP_TEXT);
 
     const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [input.userId])).rows[0]!;
+
+    // Changing something already saved. These act on a specific earlier message and never go through the router.
+    if (/^undo$/i.test(text)) return this.record(input, "undo", await this.undo(input));
+    const fix = text.match(CORRECTION);
+    if (fix) return this.correct(input, fix[1]!, fix[2], fix[3]);
 
     const pending = await this.openPending(input.userId);
     if (pending) {
@@ -117,6 +152,152 @@ export class OrchestratorService {
       return { status: "done", error: "clarification", reply: clarify?.type === "clarify" ? clarify.payload.question : HELP_TEXT };
     }
     return this.run(input, user, routed.actions, 1);
+  }
+
+  // ---------- undo and correction ----------
+
+  /** Stores the outcome so a retried job replays the same reply instead of acting twice. */
+  private async record(input: OrchestrationInput, type: string, result: OrchestrationResult, payload: object = { type }): Promise<OrchestrationResult> {
+    await this.pool.query(
+      `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json, status, result_text)
+       VALUES ($1, $2, 0, $3, $4, 'done', $5) ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
+      [input.userId, input.inboundMessageId, type, JSON.stringify(payload), result.reply],
+    );
+    return result;
+  }
+
+  /** The message being undone or corrected: the one replied to, otherwise the latest recent one that saved something. */
+  private async findTarget(input: OrchestrationInput): Promise<Target | null> {
+    const candidates: string[] = [];
+    if (input.replyToProviderId) {
+      const row = (
+        await this.pool.query<{ in_reply_to: string }>(
+          "SELECT in_reply_to FROM outbound_messages WHERE provider_message_id = $1 AND user_id = $2 AND in_reply_to IS NOT NULL",
+          [input.replyToProviderId, input.userId],
+        )
+      ).rows[0];
+      if (!row) return null;
+      candidates.push(row.in_reply_to);
+    } else {
+      const recent = await this.pool.query<{ id: string }>(
+        `SELECT id FROM inbound_messages
+          WHERE user_id = $1 AND status IN ('done', 'needs_review')
+            AND seq < (SELECT seq FROM inbound_messages WHERE id = $2)
+            AND received_at > now() - make_interval(mins => $3)
+          ORDER BY seq DESC LIMIT 8`,
+        [input.userId, input.inboundMessageId, UNDO_WINDOW_MINUTES],
+      );
+      candidates.push(...recent.rows.map((r) => r.id));
+    }
+    for (const id of candidates) {
+      const correction = await this.correctionOf(input.userId, id);
+      const entities = correction ? await this.entityOfCorrection(input.userId, correction) : await this.liveEntities(input.userId, id);
+      if (entities.length === 0) continue;
+      const age = (await this.pool.query<{ m: number }>("SELECT extract(epoch FROM now() - received_at) / 60 AS m FROM inbound_messages WHERE id = $1", [id])).rows[0]!.m;
+      return { inboundId: id, entities, ageMinutes: Number(age), correction: correction ?? undefined };
+    }
+    return null;
+  }
+
+  /** The correction a message made, unless it has already been reverted. */
+  private async correctionOf(userId: string, inboundId: string): Promise<CorrectionPayload | null> {
+    const row = (
+      await this.pool.query<{ payload_json: CorrectionPayload }>(
+        "SELECT payload_json FROM message_actions WHERE user_id = $1 AND inbound_message_id = $2 AND action_type = 'correct' AND payload_json ? 'transaction_id'",
+        [userId, inboundId],
+      )
+    ).rows[0];
+    return row && !row.payload_json.reverted ? row.payload_json : null;
+  }
+
+  private async entityOfCorrection(userId: string, c: CorrectionPayload): Promise<Entity[]> {
+    const t = (
+      await this.pool.query<{ id: string; type: "expense" | "income"; counterparty: string | null; amount_minor: string; currency: string }>(
+        "SELECT id, type, counterparty, amount_minor, currency FROM transactions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        [c.transaction_id, userId],
+      )
+    ).rows[0];
+    return t ? [{ kind: "transaction", id: t.id, txType: t.type, label: `${t.type} ${t.counterparty ?? ""} ${formatMoney(Number(t.amount_minor), t.currency)}`.replace(/\s+/g, " ").trim() }] : [];
+  }
+
+  /** Records that message created and that still exist (not deleted, not cancelled). */
+  private async liveEntities(userId: string, inboundId: string): Promise<Entity[]> {
+    const fromActions = (kind: string) => `id IN (SELECT entity_id FROM message_actions WHERE inbound_message_id = $2 AND entity_type = '${kind}')`;
+    const [tx, notes, tasks, reminders] = await Promise.all([
+      this.pool.query<{ id: string; type: "expense" | "income"; counterparty: string | null; amount_minor: string; currency: string }>(
+        `SELECT id, type, counterparty, amount_minor, currency FROM transactions
+          WHERE user_id = $1 AND deleted_at IS NULL AND (source_message_id = $2 OR ${fromActions("transaction")})`,
+        [userId, inboundId],
+      ),
+      this.pool.query<{ id: string; content: string }>(`SELECT id, content FROM notes WHERE user_id = $1 AND deleted_at IS NULL AND ${fromActions("note")}`, [userId, inboundId]),
+      this.pool.query<{ id: string; title: string }>(`SELECT id, title FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND ${fromActions("task")}`, [userId, inboundId]),
+      this.pool.query<{ id: string; title: string }>(`SELECT id, title FROM reminders WHERE user_id = $1 AND status <> 'cancelled' AND ${fromActions("reminder")}`, [userId, inboundId]),
+    ]);
+    return [
+      ...tx.rows.map((r): Entity => ({ kind: "transaction", id: r.id, txType: r.type, label: `${r.type} ${r.counterparty ?? ""} ${formatMoney(Number(r.amount_minor), r.currency)}`.replace(/\s+/g, " ").trim() })),
+      ...notes.rows.map((r): Entity => ({ kind: "note", id: r.id, label: `note "${this.clip(r.content, 40)}"` })),
+      ...tasks.rows.map((r): Entity => ({ kind: "task", id: r.id, label: `task "${this.clip(r.title, 40)}"` })),
+      ...reminders.rows.map((r): Entity => ({ kind: "reminder", id: r.id, label: `reminder "${this.clip(r.title, 40)}"` })),
+    ];
+  }
+
+  private async undo(input: OrchestrationInput): Promise<OrchestrationResult> {
+    const target = await this.findTarget(input);
+    if (!target) {
+      return this.done(input.replyToProviderId ? "There's nothing left to undo for that message." : "I don't see anything from the last 10 minutes to undo. You can delete older items in the dashboard.");
+    }
+    if (target.ageMinutes > UNDO_WINDOW_MINUTES) {
+      return this.done(`Undo works for ${UNDO_WINDOW_MINUTES} minutes after saving. You can delete it in the dashboard.`);
+    }
+    if (target.correction) {
+      const c = target.correction;
+      const current = c.tx_type === "income" ? await this.transactions.getIncome(input.userId, c.transaction_id) : await this.transactions.getExpense(input.userId, c.transaction_id);
+      await this.transactions.update(input.userId, c.tx_type, c.transaction_id, { version: current.version, amount_minor: c.previous.amount_minor, currency: c.previous.currency });
+      await this.pool.query(
+        `UPDATE message_actions SET payload_json = payload_json || '{"reverted": true}'::jsonb WHERE inbound_message_id = $1 AND action_type = 'correct'`,
+        [target.inboundId],
+      );
+      return this.done(`Reverted: ${formatMoney(current.amount_minor, current.currency)} → ${formatMoney(c.previous.amount_minor, c.previous.currency)}.`);
+    }
+    const removed: string[] = [];
+    for (const e of target.entities) {
+      try {
+        if (e.kind === "transaction") await this.transactions.remove(input.userId, e.txType!, e.id);
+        else if (e.kind === "note") await this.notes.remove(input.userId, e.id);
+        else if (e.kind === "task") await this.tasks.remove(input.userId, e.id);
+        else await this.reminders.cancel(input.userId, e.id);
+        removed.push(e.label);
+      } catch (err) {
+        if (!(err instanceof NotFoundException)) throw err; // already gone: nothing to undo for this one
+      }
+    }
+    return this.done(removed.length ? `Undone: ${removed.join("; ")}.` : "That was already removed.");
+  }
+
+  private async correct(input: OrchestrationInput, amount: string, suffix: string | undefined, currencyWord: string | undefined): Promise<OrchestrationResult> {
+    const refuse = (reply: string) => this.record(input, "correct", this.done(reply));
+    const target = await this.findTarget(input);
+    const transactions = target?.entities.filter((e) => e.kind === "transaction") ?? [];
+    if (!target || transactions.length === 0) return refuse("I don't see a recent expense or income to correct. You can edit older ones in the dashboard.");
+    if (transactions.length > 1) return refuse("That message saved more than one amount. Reply to the one you mean, or edit it in the dashboard.");
+    if (target.ageMinutes > UNDO_WINDOW_MINUTES && !input.replyToProviderId) return refuse("That was a while ago. Please edit it in the dashboard.");
+
+    const entity = transactions[0]!;
+    const current = entity.txType === "income" ? await this.transactions.getIncome(input.userId, entity.id) : await this.transactions.getExpense(input.userId, entity.id);
+    const currency = currencyWord ? currencyOf(currencyWord, current.currency) : current.currency;
+    const minor = toMinor(amount, suffix, currency);
+    if (minor == null) return refuse("I couldn't read that amount. Try: that was 3500");
+
+    await this.transactions.update(input.userId, entity.txType!, entity.id, { version: current.version, amount_minor: minor, currency });
+    // Stating the amount is the user's own confirmation of a record that was waiting for review.
+    if (entity.txType === "expense" && "status" in current && current.status === "pending_review") await this.transactions.confirm(input.userId, entity.id);
+    const payload: CorrectionPayload = {
+      type: "correct",
+      transaction_id: entity.id,
+      tx_type: entity.txType!,
+      previous: { amount_minor: current.amount_minor, currency: current.currency },
+    };
+    return this.record(input, "correct", this.done(`Updated: ${formatMoney(current.amount_minor, current.currency)} → ${formatMoney(minor, currency)}.`), payload);
   }
 
   // ---------- running actions ----------
