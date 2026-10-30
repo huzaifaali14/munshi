@@ -158,3 +158,35 @@ export const searchResultSchema = z.object({
 export const searchResponseSchema = z.object({ results: z.array(searchResultSchema) });
 export type SearchRequest = z.infer<typeof searchRequestSchema>;
 export type SearchResult = z.infer<typeof searchResultSchema>;
+
+// ---------- document vault ----------
+
+export const DOCUMENT_TYPES = ["id", "warranty", "invoice", "contract", "medical", "tax", "other"] as const;
+
+export const documentSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  filename: z.string().nullable(),
+  mime_type: z.string(),
+  size_bytes: z.number().int(),
+  document_type: z.enum(DOCUMENT_TYPES).nullable(),
+  expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  created_at: z.string(),
+});
+
+export const documentUpdateSchema = z
+  .object({
+    title: z.string().trim().min(1).max(200),
+    document_type: z.enum(DOCUMENT_TYPES).nullable(),
+    expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  })
+  .partial()
+  .refine((v) => Object.keys(v).length > 0, "nothing to update");
+
+export const documentListQuerySchema = z.object({
+  q: z.string().trim().min(1).max(100).optional(),
+  type: z.enum(DOCUMENT_TYPES).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export type DocumentRecord = z.infer<typeof documentSchema>;

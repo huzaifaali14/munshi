@@ -1,0 +1,141 @@
+import { createHash, randomUUID } from "node:crypto";
+import { BadRequestException, Inject, Injectable, NotFoundException, PayloadTooLargeException, UnsupportedMediaTypeException } from "@nestjs/common";
+import type { DocumentRecord } from "@munshi/contracts";
+import type { Pool } from "@munshi/db";
+import { PG_POOL } from "../../common/database/database.module";
+import { withUserScope } from "../../common/database/tx";
+import { StorageService } from "../../common/storage/storage.module";
+import { env } from "../../config/env";
+import { sniffImageMime } from "../whatsapp/media-type";
+
+export type DocType = DocumentRecord["document_type"];
+
+interface Row {
+  id: string;
+  title: string | null;
+  filename: string | null;
+  mime_type: string;
+  size_bytes: number;
+  document_type: DocType;
+  expiry_date: string | null;
+  created_at: Date;
+}
+
+const COLUMNS = "id, title, filename, mime_type, size_bytes, document_type, to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date, created_at";
+
+const toDto = (r: Row): DocumentRecord => ({
+  id: r.id,
+  title: r.title ?? r.filename ?? "Untitled",
+  filename: r.filename,
+  mime_type: r.mime_type,
+  size_bytes: r.size_bytes,
+  document_type: r.document_type,
+  expiry_date: r.expiry_date,
+  created_at: r.created_at.toISOString(),
+});
+
+/** The real type comes from the bytes. PDFs and the same images the receipt flow accepts are allowed; nothing else. */
+export function sniffDocumentMime(bytes: Buffer): string | null {
+  if (bytes.length >= 5 && bytes.toString("latin1", 0, 5) === "%PDF-") return "application/pdf";
+  return sniffImageMime(bytes);
+}
+
+/** Filenames are display text only (the storage key is generated), but keep them short and free of control characters. */
+export function cleanFilename(raw: string | undefined): string | null {
+  if (!raw) return null;
+  let name = raw;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    // keep the raw value
+  }
+  name = name.replace(/[\u0000-\u001f\u007f/\\]/g, "").trim().slice(0, 200);
+  return name || null;
+}
+
+@Injectable()
+export class DocumentsService {
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly storage: StorageService,
+  ) {}
+
+  async upload(userId: string, bytes: Buffer, filename: string | null): Promise<DocumentRecord> {
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new BadRequestException("Empty upload");
+    if (bytes.length > env.MAX_MEDIA_BYTES) throw new PayloadTooLargeException("File is too large");
+    const mime = sniffDocumentMime(bytes);
+    if (!mime) throw new UnsupportedMediaTypeException("Only PDF, JPEG, PNG and WebP files are supported");
+
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    const existing = await withUserScope(this.pool, userId, async (c) =>
+      (await c.query<Row>(`SELECT ${COLUMNS} FROM documents WHERE user_id = $1 AND sha256 = $2 AND deleted_at IS NULL`, [userId, sha])).rows[0],
+    );
+    if (existing) return toDto(existing);
+
+    const key = `${userId}/documents/${randomUUID()}`;
+    await this.storage.put(key, bytes);
+    try {
+      return await withUserScope(this.pool, userId, async (c) =>
+        toDto(
+          (
+            await c.query<Row>(
+              `INSERT INTO documents (user_id, storage_key, filename, title, mime_type, size_bytes, sha256, status)
+               VALUES ($1, $2, $3, $3, $4, $5, $6, 'ready') RETURNING ${COLUMNS}`,
+              [userId, key, filename, mime, bytes.length, sha],
+            )
+          ).rows[0]!,
+        ),
+      );
+    } catch (err) {
+      await this.storage.delete(key).catch(() => undefined);
+      // A concurrent identical upload won the unique index: return that record.
+      if ((err as { code?: string }).code === "23505") return this.upload(userId, bytes, filename);
+      throw err;
+    }
+  }
+
+  async list(userId: string, q?: string, type?: string, limit = 50): Promise<DocumentRecord[]> {
+    return withUserScope(this.pool, userId, async (c) =>
+      (
+        await c.query<Row>(
+          `SELECT ${COLUMNS} FROM documents
+            WHERE user_id = $1 AND deleted_at IS NULL AND status = 'ready'
+              AND ($2::text IS NULL OR search @@ websearch_to_tsquery('english', $2))
+              AND ($3::text IS NULL OR document_type = $3)
+            ORDER BY (expiry_date IS NULL), expiry_date, created_at DESC LIMIT $4`,
+          [userId, q ?? null, type ?? null, limit],
+        )
+      ).rows.map(toDto),
+    );
+  }
+
+  async update(userId: string, id: string, patch: { title?: string; document_type?: DocType; expiry_date?: string | null }): Promise<DocumentRecord> {
+    const sets: string[] = [];
+    const values: unknown[] = [id, userId];
+    for (const [col, val] of Object.entries(patch)) {
+      values.push(val);
+      sets.push(`${col} = $${values.length}`);
+    }
+    return withUserScope(this.pool, userId, async (c) => {
+      const row = (await c.query<Row>(`UPDATE documents SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING ${COLUMNS}`, values)).rows[0];
+      if (!row) throw new NotFoundException();
+      return toDto(row);
+    });
+  }
+
+  async file(userId: string, id: string): Promise<{ bytes: Buffer; mime: string; filename: string | null }> {
+    const row = await withUserScope(this.pool, userId, async (c) =>
+      (await c.query<{ storage_key: string; mime_type: string; filename: string | null }>("SELECT storage_key, mime_type, filename FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [id, userId])).rows[0],
+    );
+    if (!row) throw new NotFoundException();
+    return { bytes: await this.storage.get(row.storage_key), mime: row.mime_type, filename: row.filename };
+  }
+
+  /** Soft delete; the file itself is removed by the retention purge. */
+  async remove(userId: string, id: string): Promise<void> {
+    const n = await withUserScope(this.pool, userId, async (c) =>
+      (await c.query("UPDATE documents SET deleted_at = now() WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [id, userId])).rowCount,
+    );
+    if (!n) throw new NotFoundException();
+  }
+}

@@ -9,6 +9,7 @@ import { AuthModule } from "./modules/auth/auth.module";
 import { SearchModule } from "./modules/search/search.module";
 import { OrganizerModule } from "./modules/organizer/organizer.module";
 import { HealthModule } from "./modules/health/health.module";
+import { DocumentsModule } from "./modules/documents/documents.module";
 import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
 
 @Module({
@@ -22,6 +23,7 @@ import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
     WhatsappModule,
     OrganizerModule,
     SearchModule,
+    DocumentsModule,
     HealthModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
