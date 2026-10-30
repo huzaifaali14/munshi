@@ -4,6 +4,8 @@ import type { Response } from "express";
 import {
   budgetCreateSchema,
   budgetUpdateSchema,
+  recurringCreateSchema,
+  recurringUpdateSchema,
   reportRangeQuerySchema,
   savingsContributionSchema,
   savingsGoalCreateSchema,
@@ -14,6 +16,7 @@ import {
 import { parseOrThrow } from "../../common/validation";
 import { CurrentUser, SessionGuard } from "../auth/session.guard";
 import { BudgetsService } from "./budgets.service";
+import { RecurringService } from "./recurring.service";
 import { ReportsService } from "./reports.service";
 import { SavingsService } from "./savings.service";
 
@@ -112,5 +115,32 @@ export class SavingsController {
   @HttpCode(200)
   contribute(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.savings.contribute(u.id, id, parseOrThrow(savingsContributionSchema, body));
+  }
+}
+
+@Controller("recurring")
+@UseGuards(SessionGuard)
+export class RecurringController {
+  constructor(private readonly recurring: RecurringService) {}
+
+  @Get()
+  list(@CurrentUser() u: AuthUser) {
+    return this.recurring.list(u.id);
+  }
+
+  @Post()
+  create(@CurrentUser() u: AuthUser, @Body() body: unknown) {
+    return this.recurring.create(u.id, parseOrThrow(recurringCreateSchema, body));
+  }
+
+  @Patch(":id")
+  update(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.recurring.setActive(u.id, id, parseOrThrow(recurringUpdateSchema, body).active);
+  }
+
+  @Delete(":id")
+  @HttpCode(204)
+  async remove(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
+    await this.recurring.remove(u.id, id);
   }
 }

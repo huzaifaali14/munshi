@@ -112,3 +112,36 @@ export type Expense = z.infer<typeof expenseSchema>;
 export type ExpenseDetail = z.infer<typeof expenseDetailSchema>;
 export type Income = z.infer<typeof incomeSchema>;
 export type Category = z.infer<typeof categorySchema>;
+
+// ---------- recurring transactions ----------
+
+/** Only FREQ and INTERVAL are supported, e.g. "FREQ=MONTHLY" or "FREQ=WEEKLY;INTERVAL=2". */
+export const recurrenceRuleSchema = z.string().regex(/^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;INTERVAL=\d{1,3})?$/);
+
+export const recurringCreateSchema = z.object({
+  type: z.enum(["income", "expense"]),
+  label: z.string().trim().min(1).max(200),
+  amount_minor: minorAmountSchema,
+  currency: currencyCodeSchema,
+  category: z.string().trim().min(1).max(100).nullable().optional(),
+  rrule: recurrenceRuleSchema,
+  /** First occurrence, a calendar date in the user's time zone. */
+  start_on: isoDate,
+});
+
+export const recurringUpdateSchema = z.object({ active: z.boolean() });
+
+export const recurringSchema = z.object({
+  id: uuid,
+  type: z.enum(["income", "expense"]),
+  label: z.string(),
+  amount_minor: z.number().int(),
+  currency: currencyCodeSchema,
+  category: z.string().nullable(),
+  rrule: z.string(),
+  next_run_on: isoDate,
+  active: z.boolean(),
+});
+
+export type RecurringCreate = z.infer<typeof recurringCreateSchema>;
+export type Recurring = z.infer<typeof recurringSchema>;

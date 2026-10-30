@@ -202,7 +202,7 @@ export class TransactionsService {
     type: TxType,
     input: ExpenseCreate | IncomeCreate,
     idempotencyKey?: string,
-    source: "manual" | "whatsapp" = "manual",
+    source: "manual" | "whatsapp" | "recurring" = "manual",
   ): Promise<Expense | Income> {
     const patch = toPatch(type, input as Record<string, unknown>);
     const requestHash = createHash("sha256").update(JSON.stringify([type, input])).digest("hex");
