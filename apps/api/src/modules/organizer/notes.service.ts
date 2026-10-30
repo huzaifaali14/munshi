@@ -83,14 +83,19 @@ export class NotesService {
   }
 
   /** Also used by the message orchestrator, so notes from WhatsApp and the dashboard share validation. */
-  async create(userId: string, input: NoteCreate): Promise<Note> {
+  async create(userId: string, input: NoteCreate, dedupeKey?: string): Promise<Note> {
     return withUserScope(this.pool, userId, async (c) => {
       const { rows } = await c.query<Row>(
-        `INSERT INTO notes (user_id, title, content, tags) VALUES ($1, $2, $3, $4) RETURNING ${COLUMNS}`,
-        [userId, input.title ?? null, input.content, [...new Set(input.tags ?? [])]],
+        `INSERT INTO notes (user_id, title, content, tags, dedupe_key) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING ${COLUMNS}`,
+        [userId, input.title ?? null, input.content, [...new Set(input.tags ?? [])], dedupeKey ?? null],
       );
-      await this.audit(c, userId, "note.created", rows[0]!.id);
-      return toNote(rows[0]!);
+      if (!rows[0]) {
+        // Same key already used (retried message): return the existing note instead of a duplicate.
+        return toNote((await c.query<Row>(`SELECT ${COLUMNS} FROM notes WHERE user_id = $1 AND dedupe_key = $2`, [userId, dedupeKey])).rows[0]!);
+      }
+      await this.audit(c, userId, "note.created", rows[0].id);
+      return toNote(rows[0]);
     });
   }
 

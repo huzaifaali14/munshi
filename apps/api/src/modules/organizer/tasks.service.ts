@@ -56,16 +56,20 @@ export class TasksService {
     });
   }
 
-  create(userId: string, input: TaskCreate): Promise<Task> {
+  create(userId: string, input: TaskCreate, dedupeKey?: string): Promise<Task> {
     if (input.timezone && !isValidTimeZone(input.timezone)) throw new UnprocessableEntityException("Unknown time zone");
     return withUserScope(this.pool, userId, async (c) => {
       const { rows } = await c.query<Row>(
-        `INSERT INTO tasks (user_id, title, description, due_at, timezone)
-         VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT timezone FROM users WHERE id = $1))) RETURNING ${COLUMNS}`,
-        [userId, input.title, input.description ?? null, input.due_at ?? null, input.timezone ?? null],
+        `INSERT INTO tasks (user_id, title, description, due_at, timezone, dedupe_key)
+         VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT timezone FROM users WHERE id = $1)), $6)
+         ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING ${COLUMNS}`,
+        [userId, input.title, input.description ?? null, input.due_at ?? null, input.timezone ?? null, dedupeKey ?? null],
       );
-      await this.audit(c, userId, "task.created", rows[0]!.id);
-      return toTask(rows[0]!);
+      if (!rows[0]) {
+        return toTask((await c.query<Row>(`SELECT ${COLUMNS} FROM tasks WHERE user_id = $1 AND dedupe_key = $2`, [userId, dedupeKey])).rows[0]!);
+      }
+      await this.audit(c, userId, "task.created", rows[0].id);
+      return toTask(rows[0]);
     });
   }
 

@@ -1,0 +1,387 @@
+import { HttpException, Inject, Injectable, Logger } from "@nestjs/common";
+import { formatMoney, intentActionSchema, type IntentAction } from "@munshi/contracts";
+import type { Pool } from "@munshi/db";
+import { PG_POOL } from "../../common/database/database.module";
+import { todayInTimeZone } from "../../common/time";
+import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
+import { ReportsService } from "../finance/reports.service";
+import { TransactionsService } from "../finance/transactions.service";
+import { NotesService } from "../organizer/notes.service";
+import { RemindersService } from "../organizer/reminders.service";
+import { TasksService } from "../organizer/tasks.service";
+import { resolveDateExpression } from "../organizer/date-expression";
+
+export interface OrchestrationInput {
+  inboundMessageId: string;
+  userId: string;
+  text: string;
+}
+
+export interface OrchestrationResult {
+  status: "done" | "needs_review" | "failed";
+  error: string | null;
+  reply: string;
+}
+
+interface UserRow {
+  timezone: string;
+  default_currency: string;
+}
+
+interface ActionRow {
+  seq: number;
+  status: "pending" | "done" | "failed" | "skipped";
+  payload_json: IntentAction;
+  result_text: string | null;
+}
+
+interface PendingPayload {
+  actions: IntentAction[];
+  unresolved_index: number;
+  question: string;
+  attempts: number;
+}
+
+const HELP_TEXT =
+  'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "search <words>" or "recent expenses". Send a receipt photo to log it.';
+const PENDING_TTL_MINUTES = 15;
+const MAX_CLARIFICATION_ATTEMPTS = 3;
+const MAX_REPLY_CHARS = 3500;
+
+const isDateAction = (a: IntentAction): a is Extract<IntentAction, { type: "task.create" | "reminder.create" }> =>
+  a.type === "reminder.create" || (a.type === "task.create" && !!a.payload.due_expression);
+
+const dateExpressionOf = (a: IntentAction): string =>
+  a.type === "reminder.create" ? a.payload.date_expression : a.type === "task.create" ? (a.payload.due_expression ?? "") : "";
+
+/**
+ * Turns a routed message into domain operations. The router only proposes; every action is re-validated
+ * by the owning service, dates are resolved deterministically here, and each action is executed at most
+ * once per message (message_actions + dedupe keys), so retries and replays never duplicate records.
+ */
+@Injectable()
+export class OrchestratorService {
+  private readonly log = new Logger(OrchestratorService.name);
+
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly router: AiRouterService,
+    private readonly transactions: TransactionsService,
+    private readonly notes: NotesService,
+    private readonly tasks: TasksService,
+    private readonly reminders: RemindersService,
+    private readonly reports: ReportsService,
+  ) {}
+
+  async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
+    const replay = await this.replayIfHandled(input);
+    if (replay) return replay;
+
+    const text = input.text.trim();
+    if (/^help$/i.test(text)) return this.done(HELP_TEXT);
+
+    const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [input.userId])).rows[0]!;
+
+    const pending = await this.openPending(input.userId);
+    if (pending) {
+      if (/^(cancel|never ?mind|stop|forget it)$/i.test(text)) {
+        await this.closePending(pending.id, "cancelled");
+        return this.done("Okay, cancelled.");
+      }
+      const continued = await this.continuePending(input, user, pending.id, pending.payload, text);
+      if (continued) return continued;
+      await this.closePending(pending.id, "cancelled"); // the user moved on to something else
+    }
+
+    const categories = (await this.pool.query<{ name: string; kind: string }>("SELECT name, kind FROM categories WHERE user_id = $1 AND archived_at IS NULL", [input.userId])).rows;
+    let routed;
+    try {
+      routed = await this.router.route({
+        text,
+        today: todayInTimeZone(user.timezone),
+        timezone: user.timezone,
+        defaultCurrency: user.default_currency,
+        expenseCategories: categories.filter((c) => c.kind === "expense").map((c) => c.name),
+        incomeCategories: categories.filter((c) => c.kind === "income").map((c) => c.name),
+      });
+    } catch (err) {
+      if (err instanceof RouterOutputInvalidError) {
+        this.log.warn(`router output rejected: ${err.message.slice(0, 200)}`);
+        return { status: "failed", error: "router_invalid", reply: "Sorry, I couldn't understand that. Try again, or send \"help\"." };
+      }
+      throw err; // transient provider error: retried by the queue
+    }
+
+    const clarify = routed.actions.find((a) => a.type === "clarify");
+    if (clarify || routed.needs_clarification || routed.actions.length === 0) {
+      return { status: "done", error: "clarification", reply: clarify?.type === "clarify" ? clarify.payload.question : HELP_TEXT };
+    }
+    return this.run(input, user, routed.actions, 1);
+  }
+
+  // ---------- running actions ----------
+
+  /** Resolves dates first: if anything is ambiguous, nothing is executed and one question is asked. */
+  private async run(input: OrchestrationInput, user: UserRow, actions: IntentAction[], attempts: number): Promise<OrchestrationResult> {
+    const now = Date.now();
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (!isDateAction(action)) continue;
+      const res = resolveDateExpression(dateExpressionOf(action), now, user.timezone);
+      if (res.kind === "resolved") continue;
+
+      const title = action.payload.title;
+      const question =
+        res.kind === "ambiguous"
+          ? `For "${title}": ${res.reason} When exactly? (Reply "cancel" to drop it.)`
+          : `I couldn't work out when "${title}" should be. Try "tomorrow 5pm" or "monday 9am". (Reply "cancel" to drop it.)`;
+      const payload: PendingPayload = { actions, unresolved_index: i, question, attempts };
+      await this.pool.query(
+        `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at)
+         VALUES ($1, $2, 'date_clarification', $3, now() + make_interval(mins => $4))`,
+        [input.userId, input.inboundMessageId, JSON.stringify(payload), PENDING_TTL_MINUTES],
+      );
+      return { status: "done", error: "needs_clarification", reply: question };
+    }
+
+    await this.pool.query(
+      `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json)
+       SELECT $1, $2, ord - 1, a->>'type', a FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY AS t(a, ord)
+       ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
+      [input.userId, input.inboundMessageId, JSON.stringify(actions)],
+    );
+    return this.executePending(input, user);
+  }
+
+  private async executePending(input: OrchestrationInput, user: UserRow): Promise<OrchestrationResult> {
+    const rows = await this.loadActions(input.inboundMessageId);
+    for (const row of rows) {
+      if (row.status !== "pending") continue;
+      const action = intentActionSchema.parse(row.payload_json);
+      try {
+        const result = await this.perform(input, user, row.seq, action);
+        await this.pool.query(
+          "UPDATE message_actions SET status = $3, result_text = $4, entity_type = $5, entity_id = $6 WHERE inbound_message_id = $1 AND seq = $2",
+          [input.inboundMessageId, row.seq, result.skipped ? "skipped" : "done", result.text, result.entityType ?? null, result.entityId ?? null],
+        );
+      } catch (err) {
+        // Validation-type failures are final for this action; anything else is retried with the whole job.
+        if (!(err instanceof HttpException) || err.getStatus() >= 500) throw err;
+        const reason = this.reasonOf(err);
+        await this.pool.query("UPDATE message_actions SET status = 'failed', result_text = $3 WHERE inbound_message_id = $1 AND seq = $2", [
+          input.inboundMessageId,
+          row.seq,
+          `Couldn't ${this.verb(action)}: ${reason}`,
+        ]);
+      }
+    }
+    return this.compose(await this.loadActions(input.inboundMessageId));
+  }
+
+  private async perform(
+    input: OrchestrationInput,
+    user: UserRow,
+    seq: number,
+    action: IntentAction,
+  ): Promise<{ text: string; entityType?: string; entityId?: string; skipped?: boolean }> {
+    const userId = input.userId;
+    const key = `wa:${input.inboundMessageId}:${seq}`;
+    const today = todayInTimeZone(user.timezone);
+
+    switch (action.type) {
+      case "expense.create": {
+        const p = action.payload;
+        const category = await this.categoryName(userId, "expense", p.category);
+        const e = await this.transactions.create(
+          userId,
+          "expense",
+          { merchant: p.merchant ?? "Expense", transaction_date: p.transaction_date ?? today, amount_minor: p.amount_minor, currency: p.currency, category, payment_method: p.payment_method },
+          key,
+          "whatsapp",
+        );
+        return { text: `Saved expense: ${p.merchant ?? "Expense"} · ${formatMoney(p.amount_minor, p.currency)}${category ? ` · ${category}` : ""}`, entityType: "transaction", entityId: e.id };
+      }
+      case "income.create": {
+        const p = action.payload;
+        const i = await this.transactions.create(
+          userId,
+          "income",
+          { source: p.source, received_on: p.received_on ?? today, amount_minor: p.amount_minor, currency: p.currency },
+          key,
+          "whatsapp",
+        );
+        return { text: `Saved income: ${p.source} · ${formatMoney(p.amount_minor, p.currency)}`, entityType: "transaction", entityId: i.id };
+      }
+      case "note.create": {
+        const n = await this.notes.create(userId, { content: action.payload.content, title: action.payload.title ?? null, tags: action.payload.tags }, key);
+        return { text: `Note saved: "${this.clip(n.content, 60)}"`, entityType: "note", entityId: n.id };
+      }
+      case "task.create": {
+        const expr = action.payload.due_expression;
+        const due = expr ? resolveDateExpression(expr, Date.now(), user.timezone) : null;
+        const t = await this.tasks.create(
+          userId,
+          { title: action.payload.title, due_at: due?.kind === "resolved" ? new Date(due.instant).toISOString() : null },
+          key,
+        );
+        return { text: `Task added: "${t.title}"${t.due_at ? ` · due ${this.when(Date.parse(t.due_at), user.timezone)}` : ""}`, entityType: "task", entityId: t.id };
+      }
+      case "reminder.create": {
+        const res = resolveDateExpression(action.payload.date_expression, Date.now(), user.timezone);
+        if (res.kind !== "resolved") throw new HttpException("Could not resolve the reminder time", 422);
+        const r = await this.reminders.create(
+          userId,
+          { title: action.payload.title, scheduled_at: new Date(res.instant).toISOString(), timezone: user.timezone, recurrence_rule: action.payload.recurrence_rule ?? null },
+          key,
+        );
+        return {
+          text: `Reminder set: "${r.title}" · ${this.when(res.instant, user.timezone)}${r.recurrence_rule ? ` (${r.recurrence_rule.toLowerCase().replace("freq=", "repeats ")})` : ""}`,
+          entityType: "reminder",
+          entityId: r.id,
+        };
+      }
+      case "document.save":
+        return { text: "Saving documents from WhatsApp isn't available yet. You can upload them in the dashboard soon.", skipped: true };
+      case "query":
+        return { text: await this.query(userId, action.payload.operation, action.payload.params) };
+      case "clarify":
+        return { text: action.payload.question, skipped: true };
+    }
+  }
+
+  // ---------- read-only queries ----------
+
+  private async query(userId: string, op: string, params: Record<string, unknown>): Promise<string> {
+    if (op === "summary") {
+      const s = await this.reports.summary(userId, {});
+      if (s.currencies.length === 0) return "Nothing recorded this month yet.";
+      const lines = s.currencies.map(
+        (c) => `${c.currency}: income ${formatMoney(c.income_minor, c.currency)} · spent ${formatMoney(c.net_expense_minor, c.currency)} · net ${formatMoney(c.net_flow_minor, c.currency)}`,
+      );
+      if (s.pending_review_count) lines.push(`${s.pending_review_count} record(s) await your review and are not counted.`);
+      return `This month:\n${lines.join("\n")}`;
+    }
+    if (op === "category_totals") {
+      const c = await this.reports.categories(userId, {});
+      if (c.items.length === 0) return "No spending recorded this month yet.";
+      return `Spending by category:\n${c.items.slice(0, 6).map((i) => `${i.category?.name ?? "Uncategorized"}: ${formatMoney(i.total_minor, i.currency)}`).join("\n")}`;
+    }
+    if (op === "search") {
+      const q = typeof params.q === "string" ? params.q.trim() : "";
+      if (!q) return "What should I search for?";
+      const found = await this.notes.list(userId, { q, archived: "false", limit: 3 });
+      return found.items.length === 0 ? `No notes match "${q}".` : `Notes matching "${q}":\n${found.items.map((n) => `• ${this.clip(n.content, 80)}`).join("\n")}`;
+    }
+    if (op === "list_transactions") {
+      const page = await this.transactions.list(userId, "expense", { limit: 5 });
+      if (page.items.length === 0) return "No expenses recorded yet.";
+      return `Recent expenses:\n${(page.items as { merchant: string | null; amount_minor: number; currency: string; transaction_date: string }[])
+        .map((e) => `${e.merchant ?? "Expense"} · ${formatMoney(e.amount_minor, e.currency)} · ${e.transaction_date}`)
+        .join("\n")}`;
+    }
+    return "I can't answer that yet.";
+  }
+
+  // ---------- clarification state ----------
+
+  private async openPending(userId: string): Promise<{ id: string; payload: PendingPayload } | null> {
+    await this.pool.query("UPDATE pending_actions SET status = 'expired' WHERE user_id = $1 AND status = 'open' AND expires_at <= now()", [userId]);
+    const row = (
+      await this.pool.query<{ id: string; payload_json: PendingPayload }>(
+        "SELECT id, payload_json FROM pending_actions WHERE user_id = $1 AND status = 'open' ORDER BY expires_at DESC LIMIT 1",
+        [userId],
+      )
+    ).rows[0];
+    return row ? { id: row.id, payload: row.payload_json } : null;
+  }
+
+  private closePending(id: string, status: "confirmed" | "cancelled"): Promise<unknown> {
+    return this.pool.query("UPDATE pending_actions SET status = $2 WHERE id = $1", [id, status]);
+  }
+
+  /** The user's reply to "when exactly?". Returns null when the reply is not a time, i.e. a new request. */
+  private async continuePending(input: OrchestrationInput, user: UserRow, pendingId: string, p: PendingPayload, answer: string): Promise<OrchestrationResult | null> {
+    const res = resolveDateExpression(answer, Date.now(), user.timezone);
+    if (res.kind === "invalid") return null;
+
+    if (res.kind === "ambiguous") {
+      if (p.attempts + 1 >= MAX_CLARIFICATION_ATTEMPTS) {
+        await this.closePending(pendingId, "cancelled");
+        return this.done("I still can't tell when you mean, so I've dropped that. Send it again with a specific day and time.");
+      }
+      const question = `${res.reason} When exactly? (Reply "cancel" to drop it.)`;
+      await this.pool.query("UPDATE pending_actions SET payload_json = $2 WHERE id = $1", [pendingId, JSON.stringify({ ...p, attempts: p.attempts + 1, question })]);
+      return this.done(question);
+    }
+
+    const resolvedIso = new Date(res.instant).toISOString();
+    const actions = p.actions.map((a, i): IntentAction => {
+      if (i !== p.unresolved_index) return a;
+      if (a.type === "reminder.create") return { ...a, payload: { ...a.payload, date_expression: resolvedIso } };
+      if (a.type === "task.create") return { ...a, payload: { ...a.payload, due_expression: resolvedIso } };
+      return a;
+    });
+    await this.closePending(pendingId, "confirmed");
+    return this.run(input, user, actions, p.attempts);
+  }
+
+  // ---------- replay and formatting ----------
+
+  /** A retried job reuses what was already decided for this message instead of routing again. */
+  private async replayIfHandled(input: OrchestrationInput): Promise<OrchestrationResult | null> {
+    const rows = await this.loadActions(input.inboundMessageId);
+    if (rows.length > 0) {
+      if (rows.some((r) => r.status === "pending")) {
+        const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [input.userId])).rows[0]!;
+        return this.executePending(input, user); // crashed mid-way: finish the remaining actions
+      }
+      return this.compose(rows);
+    }
+    const asked = (
+      await this.pool.query<{ payload_json: PendingPayload }>("SELECT payload_json FROM pending_actions WHERE inbound_message_id = $1 LIMIT 1", [input.inboundMessageId])
+    ).rows[0];
+    return asked ? { status: "done", error: "needs_clarification", reply: asked.payload_json.question } : null;
+  }
+
+  private async loadActions(inboundMessageId: string): Promise<ActionRow[]> {
+    return (
+      await this.pool.query<ActionRow>("SELECT seq, status, payload_json, result_text FROM message_actions WHERE inbound_message_id = $1 ORDER BY seq", [inboundMessageId])
+    ).rows;
+  }
+
+  private compose(rows: ActionRow[]): OrchestrationResult {
+    const failed = rows.filter((r) => r.status === "failed").length;
+    const reply = rows.map((r) => r.result_text).filter(Boolean).join("\n").slice(0, MAX_REPLY_CHARS);
+    if (failed === 0) return { status: "done", error: null, reply };
+    return { status: failed === rows.length ? "failed" : "needs_review", error: "action_failed", reply };
+  }
+
+  private done(reply: string): OrchestrationResult {
+    return { status: "done", error: null, reply };
+  }
+
+  private async categoryName(userId: string, kind: "expense" | "income", wanted: string | null | undefined): Promise<string | undefined> {
+    if (!wanted) return undefined;
+    const row = (await this.pool.query<{ name: string }>("SELECT name FROM categories WHERE user_id = $1 AND kind = $2 AND archived_at IS NULL AND lower(name) = lower($3)", [userId, kind, wanted])).rows[0];
+    return row?.name; // an unknown category is left empty rather than failing the whole save
+  }
+
+  private when(instant: number, timeZone: string): string {
+    return new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(instant));
+  }
+
+  private clip(text: string, max: number): string {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  }
+
+  private verb(a: IntentAction): string {
+    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "document.save": "save that document", query: "answer that", clarify: "ask that" }[a.type];
+  }
+
+  private reasonOf(err: HttpException): string {
+    const r = err.getResponse();
+    const message = typeof r === "string" ? r : ((r as { message?: unknown }).message ?? err.message);
+    return String(Array.isArray(message) ? message[0] : message).slice(0, 120);
+  }
+}

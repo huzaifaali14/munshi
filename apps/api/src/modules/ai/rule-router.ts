@@ -1,0 +1,105 @@
+import { CURRENCY_EXPONENTS, parseMajor, type IntentAction, type RouterResult } from "@munshi/contracts";
+import type { RouterInput } from "./router";
+
+/** Moves the decimal point right without floating-point arithmetic ("1.1", 3 -> "1100"). */
+export function shiftDecimal(value: string, zeros: number): string {
+  const [int = "0", frac = ""] = value.split(".");
+  const padded = frac.padEnd(zeros, "0");
+  const whole = (int + padded.slice(0, zeros)).replace(/^0+(?=\d)/, "");
+  const rest = padded.slice(zeros);
+  return rest ? `${whole}.${rest}` : whole;
+}
+
+const SUFFIX_ZEROS: Record<string, number> = { k: 3, lakh: 5, lac: 5, m: 6 };
+const AMOUNT = String.raw`(\d[\d,]*(?:\.\d+)?)(?:\s?(k|lakh|lac|m)\b)?`;
+const CURRENCY_WORDS: Record<string, string> = { rs: "PKR", rupees: "PKR", rupee: "PKR", dollars: "USD", dollar: "USD" };
+const CURRENCY = String.raw`(?:\s*(${Object.keys(CURRENCY_EXPONENTS).join("|")}|rs\.?|rupees?|dollars?)\b\.?)?`;
+
+function toMinor(amount: string, suffix: string | undefined, currency: string): number | null {
+  const plain = amount.replace(/,/g, "");
+  const shifted = suffix ? shiftDecimal(plain, SUFFIX_ZEROS[suffix.toLowerCase()]!) : plain;
+  return parseMajor(shifted, CURRENCY_EXPONENTS[currency] ?? 2);
+}
+
+function currencyOf(word: string | undefined, fallback: string): string {
+  if (!word) return fallback;
+  const w = word.toLowerCase().replace(/\.$/, "");
+  return CURRENCY_WORDS[w] ?? w.toUpperCase();
+}
+
+const DATE_START = String.raw`(?:tomorrow|today|tonight|in\s+\d+\s+\w+|on\s+\w+|at\s+\S+|next\s+\w+|this\s+\w+|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d{2}-\d{2})`;
+
+const RECURRENCE: [RegExp, string][] = [
+  [/\b(?:every\s+day|daily)\b/i, "FREQ=DAILY"],
+  [/\b(?:every\s+week|weekly)\b/i, "FREQ=WEEKLY"],
+  [/\b(?:every\s+month|monthly)\b/i, "FREQ=MONTHLY"],
+  [/\b(?:every\s+year|yearly|annually)\b/i, "FREQ=YEARLY"],
+];
+
+const HELP =
+  'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", or a receipt photo.';
+
+const act = (...actions: IntentAction[]): RouterResult => ({ actions, needs_clarification: false });
+const clarify = (question: string): RouterResult => ({ actions: [{ type: "clarify", payload: { question } }], needs_clarification: true });
+
+/**
+ * Deterministic parser for explicit commands. It is the fallback when no AI provider is configured,
+ * and it never invents data: anything it does not recognise becomes a clarification.
+ */
+export function routeByRules(input: RouterInput): RouterResult {
+  const text = input.text.trim();
+  let m: RegExpMatchArray | null;
+
+  if ((m = text.match(/^note\s*[:\-]\s*([\s\S]+)$/i) ?? text.match(/^note\s+([\s\S]+)$/i))) {
+    return act({ type: "note.create", payload: { content: m[1]!.trim() } });
+  }
+
+  if ((m = text.match(/^(?:task|todo)\s*[:\-]?\s*([\s\S]+)$/i))) {
+    return act({ type: "task.create", payload: { title: m[1]!.trim() } });
+  }
+
+  if (/^remind\b/i.test(text)) {
+    let rule: string | null = null;
+    let body = text;
+    for (const [re, value] of RECURRENCE) {
+      if (re.test(body)) {
+        rule = value;
+        body = body.replace(re, " ").replace(/\s+/g, " ").trim();
+        break;
+      }
+    }
+    const form = (title: string, when: string): RouterResult =>
+      act({ type: "reminder.create", payload: { title: title.trim(), date_expression: when.trim(), recurrence_rule: rule } });
+
+    m = body.match(new RegExp(String.raw`^remind(?:\s+me)?\s+to\s+(.+?)\s+(${DATE_START}.*)$`, "i"));
+    if (m) return form(m[1]!, m[2]!);
+    m = body.match(new RegExp(String.raw`^remind(?:\s+me)?\s+(${DATE_START}.*?)\s+to\s+(.+)$`, "i"));
+    if (m) return form(m[2]!, m[1]!);
+    return clarify('When should I remind you? For example: "remind me tomorrow 5pm to call Sam".');
+  }
+
+  const money = (re: RegExp) => text.match(re);
+  if ((m = money(new RegExp(String.raw`^(?:spent|paid|expense)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*(?:on|for|at)?\s*([\s\S]*)$`, "i")))) {
+    const currency = currencyOf(m[3], input.defaultCurrency);
+    const amount = toMinor(m[1]!, m[2], currency);
+    if (amount == null) return clarify("I couldn't read that amount. Try something like: spent 500 on lunch.");
+    return act({
+      type: "expense.create",
+      payload: { merchant: m[4]!.trim() || "Expense", transaction_date: null, amount_minor: amount, currency, category: null, payment_method: null },
+    });
+  }
+
+  if ((m = money(new RegExp(String.raw`^(?:received|earned|got|income)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*(?:from|as|for)?\s*([\s\S]*)$`, "i")))) {
+    const currency = currencyOf(m[3], input.defaultCurrency);
+    const amount = toMinor(m[1]!, m[2], currency);
+    if (amount == null) return clarify("I couldn't read that amount. Try something like: received 250000 from salary.");
+    return act({ type: "income.create", payload: { source: m[4]!.trim() || "Income", amount_minor: amount, currency, received_on: null } });
+  }
+
+  if (/^summary\b/i.test(text)) return act({ type: "query", payload: { operation: "summary", params: {} } });
+  if (/^(?:categories|spending by category)$/i.test(text)) return act({ type: "query", payload: { operation: "category_totals", params: {} } });
+  if ((m = text.match(/^(?:search|find)\s+(.+)$/i))) return act({ type: "query", payload: { operation: "search", params: { q: m[1]!.trim() } } });
+  if (/^(?:recent|last|latest)\s+expenses$/i.test(text)) return act({ type: "query", payload: { operation: "list_transactions", params: {} } });
+
+  return clarify(HELP);
+}

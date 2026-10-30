@@ -62,7 +62,7 @@ export class RemindersService {
   }
 
   /** Shared with the message orchestrator. */
-  create(userId: string, input: ReminderCreate): Promise<Reminder> {
+  create(userId: string, input: ReminderCreate, dedupeKey?: string): Promise<Reminder> {
     validate(input);
     return withUserScope(this.pool, userId, async (c) => {
       if (input.task_id) {
@@ -70,12 +70,16 @@ export class RemindersService {
         if (!task.rowCount) throw new UnprocessableEntityException("Unknown task");
       }
       const { rows } = await c.query<Row>(
-        `INSERT INTO reminders (user_id, task_id, title, scheduled_at, timezone, recurrence_rule, next_fire_at)
-         VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT timezone FROM users WHERE id = $1)), $6, $4) RETURNING ${COLUMNS}`,
-        [userId, input.task_id ?? null, input.title, input.scheduled_at, input.timezone ?? null, input.recurrence_rule ?? null],
+        `INSERT INTO reminders (user_id, task_id, title, scheduled_at, timezone, recurrence_rule, next_fire_at, dedupe_key)
+         VALUES ($1, $2, $3, $4, COALESCE($5, (SELECT timezone FROM users WHERE id = $1)), $6, $4, $7)
+         ON CONFLICT (user_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING ${COLUMNS}`,
+        [userId, input.task_id ?? null, input.title, input.scheduled_at, input.timezone ?? null, input.recurrence_rule ?? null, dedupeKey ?? null],
       );
-      await this.audit(c, userId, "reminder.created", rows[0]!.id);
-      return toReminder(rows[0]!);
+      if (!rows[0]) {
+        return toReminder((await c.query<Row>(`SELECT ${COLUMNS} FROM reminders WHERE user_id = $1 AND dedupe_key = $2`, [userId, dedupeKey])).rows[0]!);
+      }
+      await this.audit(c, userId, "reminder.created", rows[0].id);
+      return toReminder(rows[0]);
     });
   }
 

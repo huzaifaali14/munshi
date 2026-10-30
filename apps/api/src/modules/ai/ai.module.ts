@@ -1,6 +1,8 @@
 import { Module } from "@nestjs/common";
-import { receiptExtractionSchema, type ReceiptExtraction } from "@munshi/contracts";
+import { receiptExtractionSchema, routerResultSchema, type ReceiptExtraction, type RouterResult } from "@munshi/contracts";
 import { env } from "../../config/env";
+import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
+import { routeByRules } from "./rule-router";
 
 export interface ReceiptExtractionInput {
   image: Buffer;
@@ -78,8 +80,43 @@ export class MockExtractionService extends AiExtractionService {
   }
 }
 
+/** Default router: deterministic commands only (no model involved). */
+class RuleRouterService extends AiRouterService {
+  async route(input: RouterInput): Promise<RouterResult> {
+    return routeByRules(input);
+  }
+}
+
+/** Development only: `mock:{"actions":[...],"needs_clarification":false}` injects a model-style result. */
+class MockRouterService extends AiRouterService {
+  async route(input: RouterInput): Promise<RouterResult> {
+    const match = input.text.match(/^mock:([\s\S]*)$/);
+    if (!match) return routeByRules(input);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(match[1]!);
+    } catch {
+      throw new RouterOutputInvalidError("mock router payload is not JSON");
+    }
+    // Model output is untrusted until it passes the action contract.
+    const parsed = routerResultSchema.safeParse(raw);
+    if (!parsed.success) throw new RouterOutputInvalidError(parsed.error.message);
+    return parsed.data;
+  }
+}
+
 @Module({
   providers: [
+    {
+      provide: AiRouterService,
+      useFactory: (): AiRouterService => {
+        if (env.AI_PROVIDER === "mock") {
+          if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
+          return new MockRouterService();
+        }
+        return new RuleRouterService();
+      },
+    },
     {
       provide: AiExtractionService,
       useFactory: (): AiExtractionService => {
@@ -91,6 +128,6 @@ export class MockExtractionService extends AiExtractionService {
       },
     },
   ],
-  exports: [AiExtractionService],
+  exports: [AiExtractionService, AiRouterService],
 })
 export class AiModule {}

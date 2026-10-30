@@ -56,7 +56,7 @@ export class MediaService {
     if (!mediaId || !env.WHATSAPP_ACCESS_TOKEN) throw new MediaRejectedError("download_failed");
     const headers = { authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}` };
 
-    const meta = await fetch(`https://graph.facebook.com/${env.GRAPH_API_VERSION}/${mediaId}`, { headers });
+    const meta = await fetch(`${env.GRAPH_API_BASE}/${env.GRAPH_API_VERSION}/${mediaId}`, { headers });
     if (!meta.ok) throw this.failure(meta.status);
     const info = (await meta.json()) as { url?: string; file_size?: number };
     if (!info.url) throw new MediaRejectedError("download_failed");

@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module";
 import { FinanceModule } from "../finance/finance.module";
 import { MessagingModule } from "../messaging/messaging.module";
+import { OrchestrationModule } from "../orchestration/orchestration.module";
 import { InboundProcessor } from "./inbound.processor";
 import { IngestionService } from "./ingestion.service";
 import { LinkController } from "./link.controller";
@@ -10,7 +11,7 @@ import { MediaService } from "./media.service";
 import { WebhookController } from "./webhook.controller";
 
 @Module({
-  imports: [AuthModule, FinanceModule, MessagingModule],
+  imports: [AuthModule, FinanceModule, MessagingModule, OrchestrationModule],
   controllers: [WebhookController, LinkController],
   providers: [IngestionService, LinkingService, MediaService, InboundProcessor],
 })

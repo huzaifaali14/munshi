@@ -197,7 +197,13 @@ export class TransactionsService {
 
   // ---------- writes ----------
 
-  async create(userId: string, type: TxType, input: ExpenseCreate | IncomeCreate, idempotencyKey?: string): Promise<Expense | Income> {
+  async create(
+    userId: string,
+    type: TxType,
+    input: ExpenseCreate | IncomeCreate,
+    idempotencyKey?: string,
+    source: "manual" | "whatsapp" = "manual",
+  ): Promise<Expense | Income> {
     const patch = toPatch(type, input as Record<string, unknown>);
     const requestHash = createHash("sha256").update(JSON.stringify([type, input])).digest("hex");
     const map = type === "expense" ? toExpense : toIncome;
@@ -221,15 +227,15 @@ export class TransactionsService {
       const inserted = await c.query<{ id: string }>(
         `INSERT INTO transactions (user_id, type, status, amount_minor, currency, occurred_on, counterparty, category_id,
                                    payment_method, payment_status, source, dedupe_key)
-         VALUES ($1, $2, 'posted', $3, $4, $5, $6, $7, $8, $9, 'manual', $10)
+         VALUES ($1, $2, 'posted', $3, $4, $5, $6, $7, $8, $9, $11, $10)
          ON CONFLICT (user_id, dedupe_key) DO NOTHING RETURNING id`,
-        [userId, type, patch.amount_minor, patch.currency, patch.occurred_on, patch.counterparty, categoryId ?? null, patch.payment_method ?? null, patch.payment_status ?? null, dedupeKey],
+        [userId, type, patch.amount_minor, patch.currency, patch.occurred_on, patch.counterparty, categoryId ?? null, patch.payment_method ?? null, patch.payment_status ?? null, dedupeKey, source],
       );
       // Concurrent retry with the same key: return the record the first request created.
       const id = inserted.rows[0]?.id ?? (await c.query<{ id: string }>("SELECT id FROM transactions WHERE user_id = $1 AND dedupe_key = $2", [userId, dedupeKey])).rows[0]!.id;
       const result = map(await this.findRow(c, userId, type, id));
 
-      if (inserted.rows[0]) await this.audit(c, userId, `${type}.created`, id, { source: "manual" });
+      if (inserted.rows[0]) await this.audit(c, userId, `${type}.created`, id, { source });
       if (idempotencyKey) {
         await c.query(
           "INSERT INTO idempotency_keys (user_id, key, request_hash, response_json) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",

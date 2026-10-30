@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { routerResultSchema, type IntentAction } from "@munshi/contracts";
+import { routeByRules, shiftDecimal } from "./rule-router";
+import type { RouterInput } from "./router";
+
+const route = (text: string) => {
+  const input: RouterInput = { text, today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR", expenseCategories: [], incomeCategories: [] };
+  const result = routeByRules(input);
+  assert.ok(routerResultSchema.safeParse(result).success, `invalid contract output for "${text}"`);
+  return result;
+};
+const only = (text: string): IntentAction => {
+  const r = route(text);
+  assert.equal(r.actions.length, 1, text);
+  return r.actions[0]!;
+};
+
+describe("shiftDecimal", () => {
+  it("shifts without floating point", () => {
+    assert.equal(shiftDecimal("1.1", 3), "1100");
+    assert.equal(shiftDecimal("2.5", 5), "250000");
+    assert.equal(shiftDecimal("0.07", 2), "7");
+    assert.equal(shiftDecimal("1.2345", 2), "123.45");
+  });
+});
+
+describe("routeByRules", () => {
+  it("notes and tasks", () => {
+    assert.deepEqual(only("note: my next review is in December"), { type: "note.create", payload: { content: "my next review is in December" } });
+    assert.deepEqual(only("Note buy milk"), { type: "note.create", payload: { content: "buy milk" } });
+    assert.deepEqual(only("todo: submit the report"), { type: "task.create", payload: { title: "submit the report" } });
+  });
+
+  it("reminders in both word orders, with recurrence", () => {
+    assert.deepEqual(only("remind me tomorrow 5pm to call Sam"), {
+      type: "reminder.create",
+      payload: { title: "call Sam", date_expression: "tomorrow 5pm", recurrence_rule: null },
+    });
+    assert.deepEqual(only("remind me to submit the report on monday"), {
+      type: "reminder.create",
+      payload: { title: "submit the report", date_expression: "on monday", recurrence_rule: null },
+    });
+    const weekly = only("remind me every week on monday 9am to review budget");
+    assert.equal((weekly as { payload: { recurrence_rule: string } }).payload.recurrence_rule, "FREQ=WEEKLY");
+    assert.equal(only("remind me in 2 hours to stretch").type, "reminder.create");
+  });
+
+  it("asks when a reminder has no time", () => {
+    const r = route("remind me to call mom");
+    assert.equal(r.needs_clarification, true);
+    assert.equal(r.actions[0]!.type, "clarify");
+  });
+
+  it("expenses with currencies, suffixes and defaults", () => {
+    assert.deepEqual(only("spent 500 on lunch"), {
+      type: "expense.create",
+      payload: { merchant: "lunch", transaction_date: null, amount_minor: 50000, currency: "PKR", category: null, payment_method: null },
+    });
+    const usd = only("paid 12.50 usd for coffee") as { payload: { amount_minor: number; currency: string } };
+    assert.deepEqual([usd.payload.amount_minor, usd.payload.currency], [1250, "USD"]);
+    const k = only("spent 2.5k on fuel") as { payload: { amount_minor: number } };
+    assert.equal(k.payload.amount_minor, 250000);
+    const rs = only("spent rs 1,200 at Imtiaz") as { payload: { amount_minor: number; merchant: string } };
+    assert.deepEqual([rs.payload.amount_minor, rs.payload.merchant], [120000, "Imtiaz"]);
+    const jpy = only("spent 1500 JPY on ramen") as { payload: { amount_minor: number; currency: string } };
+    assert.deepEqual([jpy.payload.amount_minor, jpy.payload.currency], [1500, "JPY"]);
+  });
+
+  it("income with lakh suffix", () => {
+    const r = only("received 2.5 lakh from freelance") as { type: string; payload: { amount_minor: number; source: string } };
+    assert.equal(r.type, "income.create");
+    assert.deepEqual([r.payload.amount_minor, r.payload.source], [25000000, "freelance"]);
+  });
+
+  it("rejects amounts with too much precision instead of rounding", () => {
+    assert.equal(route("spent 10.999 on tea").needs_clarification, true);
+  });
+
+  it("read-only queries", () => {
+    assert.deepEqual(only("summary"), { type: "query", payload: { operation: "summary", params: {} } });
+    assert.deepEqual(only("search budget review"), { type: "query", payload: { operation: "search", params: { q: "budget review" } } });
+    assert.equal(only("recent expenses").type, "query");
+  });
+
+  it("never invents an action for unknown text", () => {
+    const r = route("what is the weather like");
+    assert.equal(r.needs_clarification, true);
+    assert.equal(r.actions[0]!.type, "clarify");
+  });
+});

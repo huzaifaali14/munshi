@@ -6,6 +6,7 @@ import { PG_POOL } from "../../common/database/database.module";
 import { withUserLock } from "../../common/database/tx";
 import { INBOUND_QUEUE_NAME, InboundJob, REDIS } from "../../common/queue/queue.module";
 import { ReceiptPipeline } from "../finance/receipt.pipeline";
+import { OrchestratorService } from "../orchestration/orchestrator.service";
 import { IngestionService } from "./ingestion.service";
 import { extractLinkCode } from "./link-code";
 import { LinkingService } from "./linking.service";
@@ -47,6 +48,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     private readonly whatsapp: WhatsappClient,
     private readonly media: MediaService,
     private readonly receipts: ReceiptPipeline,
+    private readonly orchestrator: OrchestratorService,
   ) {}
 
   onModuleInit() {
@@ -113,9 +115,15 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   private async handleLinked(msg: InboundRow, userId: string): Promise<void> {
     if (msg.message_type === "image") return this.handleReceiptImage(msg, userId);
 
-    // Text, voice and documents arrive with the orchestration module.
+    if (msg.message_type === "text" && msg.text) {
+      const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text });
+      await this.finish(msg.id, result.status, result.error);
+      return this.reply(userId, msg, result.reply);
+    }
+
+    // Voice notes and documents are not supported yet.
     await this.finish(msg.id, "done", null);
-    await this.reply(userId, msg, "Got it. I can't process that kind of message just yet.");
+    await this.reply(userId, msg, "I can read text and receipt photos for now. Voice notes and documents are coming later.");
   }
 
   private async handleReceiptImage(msg: InboundRow, userId: string): Promise<void> {

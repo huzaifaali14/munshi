@@ -29,6 +29,8 @@ const envSchema = z.object({
   WHATSAPP_PHONE_NUMBER_ID: optional,
   WHATSAPP_DISPLAY_NUMBER: optional,
   GRAPH_API_VERSION: z.string().default("v21.0"),
+  /** Overridable so tests can point at a fake Graph API. */
+  GRAPH_API_BASE: z.string().url().default("https://graph.facebook.com"),
 
   // Receipt extraction. "mock" reads the extraction JSON from the image caption ("mock:{...}") for local
   // development and is refused in production. Real providers plug in behind AiExtractionService.

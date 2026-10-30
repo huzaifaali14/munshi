@@ -33,6 +33,8 @@ export const taskDraftSchema = z.object({
 export const reminderDraftSchema = z.object({
   title: z.string().min(1),
   date_expression: z.string().min(1),
+  /** Subset of RRULE, e.g. "FREQ=WEEKLY". The model proposes it; the server validates it. */
+  recurrence_rule: z.string().nullable().optional(),
 });
 
 export const documentDraftSchema = z.object({
