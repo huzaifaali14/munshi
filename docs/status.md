@@ -1,0 +1,58 @@
+# Status against the specification
+
+Legend: **Verified** = exercised by an automated test or smoke script in this repository. **Built** = implemented but not yet exercised against the real external service. **Open** = not built.
+
+Everything below was verified against a local stack with simulated WhatsApp and a mock AI provider. **Nothing has run against real Meta or a real AI model yet.**
+
+## Acceptance criteria
+
+| ID | Criterion | Status |
+|---|---|---|
+| AC-01 | Verified user sends a receipt and gets a response | Verified with the simulator and a fake Graph API. Built for real Meta. |
+| AC-02 | High-confidence receipt creates exactly one expense with its image | Verified (mock extraction). Real extraction accuracy is unmeasured. |
+| AC-03 | Low-confidence or invalid receipts go to review, not silent errors | Verified (policy unit tests + smoke). Thresholds are placeholders until calibrated. |
+| AC-04 | Replayed webhooks and retried jobs create no duplicates | Verified (replay, forced re-run, retry endpoint). |
+| AC-05 | Natural-language note saved and retrievable | Verified for explicit commands (`note: …`). Free-form language needs an AI provider. |
+| AC-06 | Income, expenses, budgets, goals correct in the dashboard | Verified (API) and checked in the browser. |
+| AC-07 | Reminder uses the user's time zone and WhatsApp rules | Verified (DST-safe recurrence, window/template/dashboard paths). Template approval pending at Meta. |
+| AC-08 | Multi-intent message creates independent records, no duplicates | Verified with explicit commands and model-shaped payloads; not with a real model. |
+| AC-09 | Monthly reports reconcile with transactions | Verified against hand-computed values and raw rows. |
+| AC-10 | Editing an amount corrects reports | Verified. |
+| AC-11 | One user cannot reach another's records, files or exports | Verified for every API area plus row-level security tests. |
+| AC-12 | Failed jobs visible, retryable, monitored | Visible and retryable: verified. **Monitoring and alerting: open.** |
+| AC-13 | Export and account deletion | Verified, including purge after retention. Export is JSON data only (receipt images stay in the app). |
+| AC-14 | Webhook, auth, authz, upload and rate-limit security tests | Signatures, auth, authz, upload type/size and rate limits verified. **Open:** prompt-injection tests (needs a real model), security headers, independent security review. |
+| AC-15 | Out-of-window messages use approved templates and consent | Built and verified in the database path; template not yet approved by Meta. |
+
+Additions from the plan review:
+
+| ID | Criterion | Status |
+|---|---|---|
+| AC-16 | Per-user ordering; a correction applies to the intended record | Ordering: built (advisory lock), **not concurrency-tested**. Reply-bound corrections: **open**. |
+| AC-17 | "Undo" and corrections by replying on WhatsApp | **Open.** Corrections work in the dashboard. |
+| AC-18 | Voice notes | **Open.** (Language scope was reduced to English.) |
+| AC-19 | Reminder fallback when the window is closed and no template | Verified. |
+| AC-20 | Per-user AI spend cap with graceful fallback | Call-count cap verified. A cost-based cap is **open**. |
+| AC-21 | Restore test; Redis loss loses no reminder | Reminders are read from Postgres, not Redis, by design; message re-queueing after losing a queue job is verified. Deliberately stopping Redis during a reminder run is **not tested**. **Restore drills: open** (infrastructure). |
+| AC-22 | Phone numbers never stored or logged in plaintext | **Partly.** Numbers are stored encrypted with a keyed hash for lookup, but `wa_id` (the same digits) is also stored in plain text for routing and sending. See decisions. |
+
+## Specified modules not built
+
+- **Document vault** (upload, text extraction, expiry reminders). Tables exist; no API or UI.
+- **Cross-data search** (`POST /search`). Notes have full-text search; nothing spans everything.
+- **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
+- **Reply-bound undo/correction** on WhatsApp.
+- **Recurring income** (table exists, no worker) and **transfers/accounts** (deferred by the specification).
+- **CSV/PDF report export.**
+- **Real AI provider** for receipt extraction and free-form routing. Both sit behind `AiExtractionService` / `AiRouterService`; only a mock and a deterministic command parser exist.
+- **Evaluation harness and labeled receipt set**, which gate any automatic saving in production.
+- **Monitoring**, backups and restore drills, load tests.
+- **Security headers** on API and web, dark mode in the dashboard, and the Drizzle table definitions (queries are plain SQL; run `drizzle-kit pull` when typed queries are wanted).
+
+## Decisions needed before launch
+
+1. **AI provider**, and its data terms (retention, no training on your data, region). Blocks real receipts and free-form messages.
+2. **`wa_id` in plain text.** Either accept it (it is needed to send replies and is protected by access controls) or encrypt it and look up by hash. Decide before real users.
+3. **Meta**: business verification, token type, template approval, and confirmation that this product fits Meta's current rules for AI assistants.
+4. **Auto-save thresholds**: set only after measuring per-field precision on real receipts (target in the spec: 98% total precision, 95% date and merchant).
+5. **Backup retention** for deleted users, and each provider's retention.

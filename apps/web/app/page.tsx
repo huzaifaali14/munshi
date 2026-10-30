@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { authUserSchema, healthResponseSchema } from "@munshi/contracts";
-import { API } from "../lib/api";
+import { API, SERVER_API } from "../lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,7 @@ async function isSignedIn(): Promise<boolean> {
   const cookie = (await cookies()).toString();
   if (!cookie) return false;
   try {
-    const res = await fetch(`${API}/auth/me`, { cache: "no-store", headers: { cookie } });
+    const res = await fetch(`${SERVER_API}/auth/me`, { cache: "no-store", headers: { cookie } });
     return res.ok && authUserSchema.safeParse(await res.json()).success;
   } catch {
     return false;
@@ -18,7 +18,7 @@ async function isSignedIn(): Promise<boolean> {
 
 async function apiIsUp(): Promise<boolean> {
   try {
-    const res = await fetch(`${API}/health/ready`, { cache: "no-store" });
+    const res = await fetch(`${SERVER_API}/health/ready`, { cache: "no-store" });
     return healthResponseSchema.parse(await res.json()).status === "ok";
   } catch {
     return false;

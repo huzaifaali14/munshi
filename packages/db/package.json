@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "migrate": "tsx src/migrate.ts"
+    "migrate": "tsx src/migrate.ts",
+    "migrate:prod": "node dist/migrate.js"
   },
   "dependencies": {
     "dotenv": "^16.4.0",
@@ -19,5 +20,9 @@
     "@types/node": "^22.10.0",
     "@types/pg": "^8.11.0",
     "tsx": "^4.19.0"
-  }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ]
 }

@@ -15,5 +15,8 @@
   },
   "devDependencies": {
     "tsx": "^4.19.0"
-  }
+  },
+  "files": [
+    "dist"
+  ]
 }

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: munshi
+          POSTGRES_PASSWORD: munshi
+          POSTGRES_DB: munshi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U munshi -d munshi"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://munshi:munshi@localhost:5432/munshi
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Migrate (also proves migrations apply from scratch)
+        run: pnpm db:migrate
+      - run: pnpm build
+      - run: pnpm typecheck
+      - name: Unit and integration tests
+        run: |
+          pnpm --filter @munshi/contracts test
+          pnpm --filter @munshi/api test
