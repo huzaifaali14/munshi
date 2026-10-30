@@ -9,6 +9,8 @@ export interface JsonCompletion {
   json: unknown;
   model: string;
   latencyMs: number;
+  /** USD per million tokens equals micro-USD per token, so no unit conversion is needed. */
+  costMicros: number;
 }
 
 /** The provider replied with something that is not JSON: permanent for this input. */
@@ -28,12 +30,16 @@ export async function completeJson(messages: ChatMessage[], opts: { fetchImpl?: 
     signal: AbortSignal.timeout(env.OPENAI_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`OpenAI request failed with status ${res.status}`);
-  const body = (await res.json()) as { model?: string; choices?: Array<{ message?: { content?: string | null; refusal?: string | null } }> };
+  const body = (await res.json()) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: Array<{ message?: { content?: string | null; refusal?: string | null } }> };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new OpenAiBadOutputError("empty or refused completion");
   try {
-    return { json: JSON.parse(content), model: body.model ?? env.OPENAI_MODEL, latencyMs: Date.now() - started };
+    return { json: JSON.parse(content), model: body.model ?? env.OPENAI_MODEL, latencyMs: Date.now() - started, costMicros: costOf(body.usage) };
   } catch {
     throw new OpenAiBadOutputError("completion is not JSON");
   }
+}
+
+export function costOf(usage: { prompt_tokens?: number; completion_tokens?: number } | undefined, inPrice = env.OPENAI_INPUT_USD_PER_MTOK, outPrice = env.OPENAI_OUTPUT_USD_PER_MTOK): number {
+  return Math.ceil((usage?.prompt_tokens ?? 0) * inPrice + (usage?.completion_tokens ?? 0) * outPrice);
 }

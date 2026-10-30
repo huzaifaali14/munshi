@@ -3,6 +3,7 @@ import { receiptExtractionSchema, routerResultSchema, type RouterResult } from "
 import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
 import { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { AiUsageService } from "./ai-usage.service";
 import { completeJson } from "./openai.client";
 import { OpenAiExtractionService, OpenAiRouterService } from "./openai.services";
 import { routeByRules } from "./rule-router";
@@ -81,6 +82,7 @@ function requireOpenAiKey() {
 
 @Module({
   providers: [
+    AiUsageService,
     {
       provide: AiRouterService,
       useFactory: (): AiRouterService => {
@@ -104,7 +106,7 @@ function requireOpenAiKey() {
       },
     },
   ],
-  exports: [AiExtractionService, AiRouterService],
+  exports: [AiExtractionService, AiRouterService, AiUsageService],
 })
 export class AiModule {}
 

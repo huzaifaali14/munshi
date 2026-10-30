@@ -32,7 +32,7 @@ Additions from the plan review:
 | AC-17 | "Undo" and corrections by replying on WhatsApp | Verified: `undo`, `that was 3500`, multi-action undo, reverting a correction, 10-minute window. |
 | AC-18 | Voice notes | **Open.** (Language scope was reduced to English.) |
 | AC-19 | Reminder fallback when the window is closed and no template | Verified. |
-| AC-20 | Per-user AI spend cap with graceful fallback | Call-count cap verified. A cost-based cap is **open**. |
+| AC-20 | Per-user AI spend cap with graceful fallback | Call-count cap verified. Cost-based cap built (`DAILY_AI_COST_LIMIT_MICROS`, token prices from env; once spent, free-form text falls back to commands and receipts to manual entry) but untested against a database; it counts nothing until prices are set. |
 | AC-21 | Restore test; Redis loss loses no reminder | Reminders are read from Postgres, not Redis, by design; message re-queueing after losing a queue job is verified. Deliberately stopping Redis during a reminder run is **not tested**. **Restore drills: open** (infrastructure). |
 | AC-22 | Phone numbers never stored or logged in plaintext | **Partly.** Numbers are stored encrypted with a keyed hash for lookup, but `wa_id` (the same digits) is also stored in plain text for routing and sending. See decisions. |
 

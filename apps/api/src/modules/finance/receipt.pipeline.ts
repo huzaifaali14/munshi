@@ -4,8 +4,9 @@ import type { Pool, PoolClient } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
 import { todayInTimeZone } from "../../common/time";
+import { AiUsageService } from "../ai/ai-usage.service";
 import { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type ReceiptExtractionResult } from "../ai/ai.module";
-import { env } from "../../config/env";
+
 import { evaluateReceipt, type ReceiptDecision } from "./receipt-policy";
 
 export interface ReceiptInput {
@@ -62,6 +63,7 @@ export class ReceiptPipeline {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly ai: AiExtractionService,
+    private readonly usage: AiUsageService,
   ) {}
 
   async process(input: ReceiptInput): Promise<PipelineResult> {
@@ -72,14 +74,7 @@ export class ReceiptPipeline {
     const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [userId])).rows[0]!;
     const today = todayInTimeZone(user.timezone);
 
-    const calls = (
-      await this.pool.query<{ calls: number }>(
-        `INSERT INTO ai_usage (user_id, day, calls) VALUES ($1, current_date, 1)
-         ON CONFLICT (user_id, day) DO UPDATE SET calls = ai_usage.calls + 1 RETURNING calls`,
-        [userId],
-      )
-    ).rows[0]!.calls;
-    if (calls > env.DAILY_AI_CALL_LIMIT) return this.fail(input, "ai_limit");
+    if (!(await this.usage.reserve(userId))) return this.fail(input, "ai_limit");
 
     const categories = (
       await withUserScope(this.pool, userId, (c) =>
@@ -104,6 +99,7 @@ export class ReceiptPipeline {
       throw err; // transient: the job is retried
     }
 
+    await this.usage.addCost(userId, result.costMicros);
     const x = result.extraction;
     return withUserScope(this.pool, userId, async (c) => {
       const run = await c.query<{ id: string }>(

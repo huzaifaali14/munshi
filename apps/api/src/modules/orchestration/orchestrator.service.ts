@@ -3,6 +3,7 @@ import { formatMoney, intentActionSchema, type IntentAction } from "@munshi/cont
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
+import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
 import { AMOUNT, CURRENCY, currencyOf, toMinor } from "../ai/rule-router";
 import { ReportsService } from "../finance/reports.service";
@@ -96,6 +97,7 @@ export class OrchestratorService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly router: AiRouterService,
+    private readonly aiUsage: AiUsageService,
     private readonly transactions: TransactionsService,
     private readonly notes: NotesService,
     private readonly tasks: TasksService,
@@ -138,7 +140,9 @@ export class OrchestratorService {
         defaultCurrency: user.default_currency,
         expenseCategories: categories.filter((c) => c.kind === "expense").map((c) => c.name),
         incomeCategories: categories.filter((c) => c.kind === "income").map((c) => c.name),
+        aiAllowed: await this.aiUsage.allowed(input.userId),
       });
+      if (routed.costMicros) await this.aiUsage.reserve(input.userId).then(() => this.aiUsage.addCost(input.userId, routed!.costMicros!));
     } catch (err) {
       if (err instanceof RouterOutputInvalidError) {
         this.log.warn(`router output rejected: ${err.message.slice(0, 200)}`);

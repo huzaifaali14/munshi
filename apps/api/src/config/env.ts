@@ -42,7 +42,11 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_MODEL: z.string().min(1).default("gpt-4o-mini"),
   OPENAI_BASE_URL: z.string().url().default("https://api.openai.com/v1"),
+  OPENAI_INPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
+  OPENAI_OUTPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
   OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+  /** Per user per day, in millionths of a USD (1000000 = $1). Needs the OPENAI_*_USD_PER_MTOK prices to mean anything. */
+  DAILY_AI_COST_LIMIT_MICROS: z.coerce.number().int().nonnegative().default(1000000),
   DAILY_AI_CALL_LIMIT: z.coerce.number().int().positive().default(100),
 
   // Private object storage. Local disk for development; an S3-compatible driver replaces it in deployment.

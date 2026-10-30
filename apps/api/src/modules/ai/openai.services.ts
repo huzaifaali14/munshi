@@ -1,7 +1,7 @@
-import { receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
+import { receiptExtractionSchema, routerResultSchema } from "@munshi/contracts";
 import { AiExtractionService, ExtractionInvalidError, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { completeJson, OpenAiBadOutputError, type ChatMessage } from "./openai.client";
-import { AiRouterService, RouterOutputInvalidError, type RouterInput } from "./router";
+import { AiRouterService, RouterOutputInvalidError, type RoutedResult, type RouterInput } from "./router";
 import { HELP, routeByRules } from "./rule-router";
 
 type Completer = (messages: ChatMessage[]) => ReturnType<typeof completeJson>;
@@ -68,7 +68,7 @@ export class OpenAiExtractionService extends AiExtractionService {
     }
     const parsed = receiptExtractionSchema.safeParse(out.json);
     if (!parsed.success) throw new ExtractionInvalidError(parsed.error.message);
-    return { extraction: parsed.data, provider: "openai", model: out.model, promptVersion: RECEIPT_PROMPT_VERSION, latencyMs: out.latencyMs, costMicros: 0 };
+    return { extraction: parsed.data, provider: "openai", model: out.model, promptVersion: RECEIPT_PROMPT_VERSION, latencyMs: out.latencyMs, costMicros: out.costMicros };
   }
 }
 
@@ -78,10 +78,10 @@ export class OpenAiRouterService extends AiRouterService {
     super();
   }
 
-  async route(input: RouterInput): Promise<RouterResult> {
+  async route(input: RouterInput): Promise<RoutedResult> {
     const byRules = routeByRules(input);
     const onlyHelp = byRules.actions.length === 1 && byRules.actions[0]!.type === "clarify" && byRules.actions[0]!.payload.question === HELP;
-    if (!onlyHelp) return byRules;
+    if (!onlyHelp || !input.aiAllowed) return byRules;
 
     let out;
     try {
@@ -92,6 +92,6 @@ export class OpenAiRouterService extends AiRouterService {
     }
     const parsed = routerResultSchema.safeParse(out.json);
     if (!parsed.success) throw new RouterOutputInvalidError(parsed.error.message);
-    return parsed.data;
+    return { ...parsed.data, costMicros: out.costMicros };
   }
 }

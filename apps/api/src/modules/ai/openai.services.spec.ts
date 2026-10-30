@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ExtractionInvalidError } from "./extraction";
-import { OpenAiBadOutputError } from "./openai.client";
+import { costOf, OpenAiBadOutputError } from "./openai.client";
 import { OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
 import { RouterOutputInvalidError } from "./router";
 
-const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs: 1 });
+const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs: 1, costMicros: 0 });
 const receiptInput = { image: Buffer.from("x"), mime: "image/jpeg", caption: null, categories: ["Food"], today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR" };
-const routerInput = { text: "dinner was 1200 yesterday", today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR", expenseCategories: ["Food"], incomeCategories: ["Salary"] };
+const routerInput = { aiAllowed: true, text: "dinner was 1200 yesterday", today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR", expenseCategories: ["Food"], incomeCategories: ["Salary"] };
 const validReceipt = {
   merchant: "Cafe", transaction_date: "2026-10-29", currency: "PKR", subtotal_minor: null, tax_minor: null, discount_minor: null,
   total_minor: 120000, payment_method: null, category: "Food", items: [], confidence: { merchant: 0.9, transaction_date: 0.9, currency: 0.9, total: 0.9 }, warnings: [],
@@ -58,5 +58,18 @@ describe("OpenAI router", () => {
   it("truncates very long messages", () => {
     const [, user] = routerMessages({ ...routerInput, text: "a".repeat(5000) });
     assert.equal((user!.content as string).length, 2000);
+  });
+
+  it("skips the model once the daily budget is spent", async () => {
+    const router = new OpenAiRouterService(async () => { throw new Error("must not be called"); });
+    const r = await router.route({ ...routerInput, aiAllowed: false });
+    assert.equal(r.actions[0]!.type, "clarify");
+  });
+});
+
+describe("cost accounting", () => {
+  it("prices tokens per million", () => {
+    assert.equal(costOf({ prompt_tokens: 1000, completion_tokens: 200 }, 0.15, 0.6), 270);
+    assert.equal(costOf(undefined, 0.15, 0.6), 0);
   });
 });
