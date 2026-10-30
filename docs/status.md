@@ -43,14 +43,14 @@ Additions from the plan review:
 - **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
 - **Recurring income** (table exists, no worker) and **transfers/accounts** (deferred by the specification).
 - **PDF reports.** CSV export of transactions works (`GET /reports/export.csv`, formula-injection safe) and is linked from Expenses.
-- **Real AI provider** for receipt extraction and free-form routing. Both sit behind `AiExtractionService` / `AiRouterService`; only a mock and a deterministic command parser exist.
+- **OpenAI provider** (`AI_PROVIDER=openai`, `OPENAI_API_KEY`, `OPENAI_MODEL`) is implemented behind `AiExtractionService` / `AiRouterService` and unit-tested with a stubbed client. **Never called against the real API**: the prompts, the model's accuracy, confidence thresholds and cost accounting (`cost_micros` is 0) are unvalidated. A labeled receipt set and injection tests against the live model are open.
 - **Evaluation harness and labeled receipt set**, which gate any automatic saving in production.
 - **Monitoring**, backups and restore drills, load tests.
 - Dark mode in the dashboard, and the Drizzle table definitions (queries are plain SQL; run `drizzle-kit pull` when typed queries are wanted).
 
 ## Decisions needed before launch
 
-1. **AI provider**, and its data terms (retention, no training on your data, region). Blocks real receipts and free-form messages.
+1. **OpenAI account terms**: data retention, no training on your data, region, and the API key. Needed before any real receipt is sent.
 2. **`wa_id` in plain text.** Either accept it (it is needed to send replies and is protected by access controls) or encrypt it and look up by hash. Decide before real users.
 3. **Meta**: business verification, token type, template approval, and confirmation that this product fits Meta's current rules for AI assistants.
 4. **Auto-save thresholds**: set only after measuring per-field precision on real receipts (target in the spec: 98% total precision, 95% date and merchant).

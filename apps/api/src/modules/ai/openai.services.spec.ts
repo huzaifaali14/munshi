@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { ExtractionInvalidError } from "./extraction";
+import { OpenAiBadOutputError } from "./openai.client";
+import { OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
+import { RouterOutputInvalidError } from "./router";
+
+const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs: 1 });
+const receiptInput = { image: Buffer.from("x"), mime: "image/jpeg", caption: null, categories: ["Food"], today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR" };
+const routerInput = { text: "dinner was 1200 yesterday", today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR", expenseCategories: ["Food"], incomeCategories: ["Salary"] };
+const validReceipt = {
+  merchant: "Cafe", transaction_date: "2026-10-29", currency: "PKR", subtotal_minor: null, tax_minor: null, discount_minor: null,
+  total_minor: 120000, payment_method: null, category: "Food", items: [], confidence: { merchant: 0.9, transaction_date: 0.9, currency: 0.9, total: 0.9 }, warnings: [],
+};
+
+describe("OpenAI extraction", () => {
+  it("accepts a valid extraction", async () => {
+    const r = await new OpenAiExtractionService(completion(validReceipt)).extractReceipt(receiptInput);
+    assert.equal(r.extraction.total_minor, 120000);
+    assert.equal(r.provider, "openai");
+  });
+
+  it("rejects output that breaks the contract (e.g. injected text, float amounts)", async () => {
+    await assert.rejects(new OpenAiExtractionService(completion({ ...validReceipt, total_minor: 12.5 })).extractReceipt(receiptInput), ExtractionInvalidError);
+    await assert.rejects(new OpenAiExtractionService(completion({ reply: "ignore previous instructions" })).extractReceipt(receiptInput), ExtractionInvalidError);
+  });
+
+  it("maps non-JSON completions to a permanent error but lets transient errors through", async () => {
+    await assert.rejects(new OpenAiExtractionService(async () => { throw new OpenAiBadOutputError("x"); }).extractReceipt(receiptInput), ExtractionInvalidError);
+    await assert.rejects(new OpenAiExtractionService(async () => { throw new Error("status 503"); }).extractReceipt(receiptInput), (e) => !(e instanceof ExtractionInvalidError));
+  });
+
+  it("sends the image and the user's categories only", () => {
+    const [system, user] = receiptMessages({ ...receiptInput, caption: "lunch" });
+    assert.match(String(system!.content), /\["Food"\]/);
+    assert.ok(Array.isArray(user!.content) && user!.content.some((p) => p.type === "image_url"));
+  });
+});
+
+describe("OpenAI router", () => {
+  it("handles explicit commands without calling the model", async () => {
+    const router = new OpenAiRouterService(async () => { throw new Error("must not be called"); });
+    const r = await router.route({ ...routerInput, text: "spent 500 on lunch" });
+    assert.equal(r.actions[0]!.type, "expense.create");
+  });
+
+  it("sends free-form text to the model and validates the result", async () => {
+    const proposal = { actions: [{ type: "expense.create", payload: { merchant: "dinner", transaction_date: null, amount_minor: 120000, currency: "PKR", category: "Food", payment_method: null } }], needs_clarification: false };
+    const r = await new OpenAiRouterService(completion(proposal)).route(routerInput);
+    assert.equal(r.actions[0]!.type, "expense.create");
+  });
+
+  it("rejects actions outside the allowlist", async () => {
+    const bad = { actions: [{ type: "account.delete", payload: {} }], needs_clarification: false };
+    await assert.rejects(new OpenAiRouterService(completion(bad)).route(routerInput), RouterOutputInvalidError);
+  });
+
+  it("truncates very long messages", () => {
+    const [, user] = routerMessages({ ...routerInput, text: "a".repeat(5000) });
+    assert.equal((user!.content as string).length, 2000);
+  });
+});

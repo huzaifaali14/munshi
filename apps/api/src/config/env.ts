@@ -38,7 +38,11 @@ const envSchema = z.object({
 
   // Receipt extraction. "mock" reads the extraction JSON from the image caption ("mock:{...}") for local
   // development and is refused in production. Real providers plug in behind AiExtractionService.
-  AI_PROVIDER: z.enum(["mock"]).optional(),
+  AI_PROVIDER: z.enum(["mock", "openai"]).optional(),
+  OPENAI_API_KEY: z.string().min(1).optional(),
+  OPENAI_MODEL: z.string().min(1).default("gpt-4o-mini"),
+  OPENAI_BASE_URL: z.string().url().default("https://api.openai.com/v1"),
+  OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
   DAILY_AI_CALL_LIMIT: z.coerce.number().int().positive().default(100),
 
   // Private object storage. Local disk for development; an S3-compatible driver replaces it in deployment.

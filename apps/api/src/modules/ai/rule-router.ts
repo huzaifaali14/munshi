@@ -36,7 +36,7 @@ const RECURRENCE: [RegExp, string][] = [
   [/\b(?:every\s+year|yearly|annually)\b/i, "FREQ=YEARLY"],
 ];
 
-const HELP =
+export const HELP =
   'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", or a receipt photo.';
 
 const act = (...actions: IntentAction[]): RouterResult => ({ actions, needs_clarification: false });

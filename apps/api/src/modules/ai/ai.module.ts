@@ -1,42 +1,11 @@
 import { Module } from "@nestjs/common";
-import { receiptExtractionSchema, routerResultSchema, type ReceiptExtraction, type RouterResult } from "@munshi/contracts";
+import { receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
 import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
+import { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { completeJson } from "./openai.client";
+import { OpenAiExtractionService, OpenAiRouterService } from "./openai.services";
 import { routeByRules } from "./rule-router";
-
-export interface ReceiptExtractionInput {
-  image: Buffer;
-  mime: string;
-  caption: string | null;
-  /** The user's own expense categories; the model must choose from these or return null. */
-  categories: string[];
-  today: string;
-  timezone: string;
-  defaultCurrency: string;
-}
-
-export interface ReceiptExtractionResult {
-  extraction: ReceiptExtraction;
-  provider: string;
-  model: string;
-  promptVersion: string;
-  latencyMs: number;
-  costMicros: number;
-}
-
-/** No AI provider is configured: a permanent condition, not retried. */
-export class AiNotConfiguredError extends Error {}
-/** The provider answered but not with a valid extraction: permanent for this image. */
-export class ExtractionInvalidError extends Error {}
-
-/**
- * Provider-agnostic seam. Core business logic depends only on this class; each vendor is one subclass.
- * Implementations send only the image and the minimum context above, never unrelated user data, and
- * must throw ordinary errors for transient failures so the job is retried.
- */
-export abstract class AiExtractionService {
-  abstract extractReceipt(input: ReceiptExtractionInput): Promise<ReceiptExtractionResult>;
-}
 
 class NotConfiguredExtractionService extends AiExtractionService {
   async extractReceipt(): Promise<ReceiptExtractionResult> {
@@ -105,6 +74,11 @@ class MockRouterService extends AiRouterService {
   }
 }
 
+function requireOpenAiKey() {
+  if (!env.OPENAI_API_KEY) throw new Error("AI_PROVIDER=openai requires OPENAI_API_KEY");
+  return completeJson;
+}
+
 @Module({
   providers: [
     {
@@ -114,6 +88,7 @@ class MockRouterService extends AiRouterService {
           if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
           return new MockRouterService();
         }
+        if (env.AI_PROVIDER === "openai") return new OpenAiRouterService(requireOpenAiKey());
         return new RuleRouterService();
       },
     },
@@ -124,6 +99,7 @@ class MockRouterService extends AiRouterService {
           if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
           return new MockExtractionService();
         }
+        if (env.AI_PROVIDER === "openai") return new OpenAiExtractionService(requireOpenAiKey());
         return new NotConfiguredExtractionService();
       },
     },
@@ -131,3 +107,6 @@ class MockRouterService extends AiRouterService {
   exports: [AiExtractionService, AiRouterService],
 })
 export class AiModule {}
+
+export { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError };
+export type { ReceiptExtractionInput, ReceiptExtractionResult };
