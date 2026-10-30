@@ -55,3 +55,13 @@ export function localToInstant(local: LocalParts, timeZone: string): number {
 export function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
+
+/** First and last calendar day (YYYY-MM-DD) of the month containing `dateIso`, or `back` months earlier. */
+export function monthBounds(dateIso: string, back = 0): { from: string; to: string } {
+  const [y, m] = dateIso.split("-").map(Number) as [number, number];
+  const total = y * 12 + (m - 1) - back;
+  const year = Math.floor(total / 12);
+  const month = (total % 12) + 1;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return { from: `${year}-${pad(month)}-01`, to: `${year}-${pad(month)}-${pad(daysInMonth(year, month))}` };
+}

@@ -75,3 +75,13 @@ describe("nextOccurrence", () => {
     assert.equal(nextOccurrence("FREQ=NEVER", 0, "UTC", 0), null);
   });
 });
+
+import { monthBounds } from "../../common/time";
+
+describe("monthBounds", () => {
+  it("returns the month's first and last day, including leap years and earlier months", () => {
+    assert.deepEqual(monthBounds("2026-10-30"), { from: "2026-10-01", to: "2026-10-31" });
+    assert.deepEqual(monthBounds("2028-02-10"), { from: "2028-02-01", to: "2028-02-29" });
+    assert.deepEqual(monthBounds("2026-02-10", 2), { from: "2025-12-01", to: "2025-12-31" });
+  });
+});
