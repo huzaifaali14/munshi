@@ -10,7 +10,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="mx-auto min-h-screen max-w-4xl px-4 pb-16">
-      <header className="flex flex-wrap items-center justify-between gap-3 py-5">
+      <header className="print:hidden flex flex-wrap items-center justify-between gap-3 py-5">
         <nav className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <Link href="/overview" className="text-lg font-semibold tracking-tight">
             Munshi
@@ -23,6 +23,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
             ["/documents", "Documents"],
             ["/tasks", "Tasks"],
             ["/budgets", "Budgets"],
+            ["/reports", "Statement"],
             ["/search", "Search"],
             ["/settings", "Settings"],
           ].map(([href, label]) => (

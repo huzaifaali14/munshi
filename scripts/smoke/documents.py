@@ -50,6 +50,8 @@ s, b, _ = req("GET", "/documents?q=passport", A); check("search by title", len(j
 s, b, _ = req("GET", "/documents?q=nothingmatches", A); check("search no match", j(b) == [])
 s, b, _ = req("POST", "/search", A, {"q": "passport", "types": ["documents"]}); check("cross-data search finds the document", s == 200 and [r["type"] for r in j(b)["results"]] == ["document"], str(j(b)))
 s, b, _ = req("POST", "/search", Bt, {"q": "passport", "types": ["documents"]}); check("search does not leak to other users", j(b)["results"] == [], str(j(b)))
+s, b, _ = req("POST", "/documents", A, raw=b"%PDF-1.4 fridge", headers={"content-type": "application/pdf", "x-filename": "Fridge_warranty-2026.pdf"})
+s, b, _ = req("GET", "/documents?q=warranty", A); check("filename with extension and separators is searchable", len(j(b)) == 1, str(j(b)))
 s, b, _ = req("GET", "/documents?type=warranty", A); check("filter by type", j(b) == [])
 
 s, b, h = req("GET", f"/documents/{d['id']}/file", A)
@@ -62,6 +64,6 @@ s, b, _ = req("PATCH", f"/documents/{d['id']}", Bt, {"title": "hijack"}); check(
 s, b, _ = req("DELETE", f"/documents/{d['id']}", Bt); check("other user cannot delete", s == 404, str(s))
 
 s, b, _ = req("DELETE", f"/documents/{d['id']}", A); check("delete", s == 204, str(s))
-s, b, _ = req("GET", "/documents", A); check("deleted not listed", j(b) == [])
+s, b, _ = req("GET", "/documents", A); check("deleted not listed", all(x["id"] != d["id"] for x in j(b)))
 s, b, _ = req("GET", f"/documents/{d['id']}/file", A); check("deleted not downloadable", s == 404, str(s))
 s, b, _ = req("POST", "/documents", A, raw=pdf, headers={"content-type": "application/pdf"}); check("re-upload after delete works", s in (200, 201), str(s))
