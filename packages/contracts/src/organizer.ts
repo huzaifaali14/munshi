@@ -138,3 +138,23 @@ export const reminderListSchema = z.array(reminderSchema);
 export const reminderInboxListSchema = z.array(reminderInboxItemSchema);
 export const taskListSchema = z.array(taskSchema);
 export type ProcessedMessage = z.infer<typeof processedMessageSchema>;
+
+// ---------- search ----------
+
+export const searchRequestSchema = z.object({
+  q: z.string().trim().min(2).max(200),
+  types: z.array(z.enum(["notes", "tasks", "expenses", "income"])).min(1).optional(),
+  limit: z.number().int().min(1).max(20).default(5),
+});
+
+export const searchResultSchema = z.object({
+  type: z.enum(["note", "task", "expense", "income"]),
+  id: uuid,
+  title: z.string(),
+  snippet: z.string().nullable(),
+  /** Calendar date or ISO timestamp, whichever the record uses. */
+  date: z.string().nullable(),
+});
+export const searchResponseSchema = z.object({ results: z.array(searchResultSchema) });
+export type SearchRequest = z.infer<typeof searchRequestSchema>;
+export type SearchResult = z.infer<typeof searchResultSchema>;

@@ -1,8 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common";
-import type { CategoriesReport, CurrencySummary, ReportRangeQuery, SummaryReport, TrendsReport } from "@munshi/contracts";
+import { CURRENCY_EXPONENTS, type CategoriesReport, CurrencySummary, ReportRangeQuery, SummaryReport, TrendsReport } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
+import { toCsv } from "../../common/csv";
 import { monthBounds, todayInTimeZone } from "../../common/time";
 
 /**
@@ -88,6 +89,36 @@ export class ReportsService {
         })),
       };
     });
+  }
+
+  /**
+   * Every non-deleted transaction in the range as CSV, one row per record, amounts as plain decimals in the
+   * currency's own precision. Text cells are neutralised against spreadsheet formula injection.
+   */
+  async exportCsv(userId: string, q: ReportRangeQuery, type?: "expense" | "income" | "refund"): Promise<string> {
+    const { from, to } = await this.range(userId, q);
+    const rows = await withUserScope(this.pool, userId, async (c) =>
+      (
+        await c.query<{ occurred_on: string; type: string; counterparty: string | null; category: string | null; amount_minor: string; currency: string; status: string; payment_method: string | null; source: string }>(
+          `SELECT to_char(t.occurred_on, 'YYYY-MM-DD') AS occurred_on, t.type, t.counterparty, c.name AS category, t.amount_minor,
+                  t.currency, t.status, t.payment_method, t.source
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.occurred_on BETWEEN $2 AND $3 AND ($4::text IS NULL OR t.type = $4)
+            ORDER BY t.occurred_on, t.created_at`,
+          [userId, from, to, type ?? null],
+        )
+      ).rows,
+    );
+    const money = (minor: string, currency: string) => {
+      const exp = CURRENCY_EXPONENTS[currency] ?? 2;
+      const n = BigInt(minor);
+      const divisor = 10n ** BigInt(exp);
+      return exp === 0 ? String(n) : `${n / divisor}.${String(n % divisor).padStart(exp, "0")}`;
+    };
+    return toCsv(
+      ["date", "type", "merchant_or_source", "category", "amount", "currency", "status", "payment_method", "source"],
+      rows.map((r) => [r.occurred_on, r.type, r.counterparty, r.category, money(r.amount_minor, r.currency), r.currency, r.status, r.payment_method, r.source]),
+    );
   }
 
   /** Month-by-month income and net spend for the last `months` calendar months including the current one. */

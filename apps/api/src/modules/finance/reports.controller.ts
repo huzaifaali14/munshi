@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Res, UseGuards } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
+import type { Response } from "express";
 import {
   budgetCreateSchema,
   budgetUpdateSchema,
@@ -28,6 +30,23 @@ export class ReportsController {
   @Get("categories")
   categories(@CurrentUser() u: AuthUser, @Query() q: unknown) {
     return this.reports.categories(u.id, parseOrThrow(reportRangeQuerySchema, q));
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Get("export.csv")
+  async exportCsv(@CurrentUser() u: AuthUser, @Query() q: unknown, @Res() res: Response) {
+    const params = q as Record<string, string | undefined>;
+    const range = parseOrThrow(reportRangeQuerySchema, { from: params.from, to: params.to });
+    const type = params.type === "expense" || params.type === "income" || params.type === "refund" ? params.type : undefined;
+    const csv = await this.reports.exportCsv(u.id, range, type);
+    res
+      .set({
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": 'attachment; filename="munshi-transactions.csv"',
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      })
+      .send(csv);
   }
 
   @Get("trends")

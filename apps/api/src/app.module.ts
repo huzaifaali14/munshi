@@ -6,6 +6,7 @@ import { QueueModule } from "./common/queue/queue.module";
 import { StorageModule } from "./common/storage/storage.module";
 import { AccountModule } from "./modules/account/account.module";
 import { AuthModule } from "./modules/auth/auth.module";
+import { SearchModule } from "./modules/search/search.module";
 import { OrganizerModule } from "./modules/organizer/organizer.module";
 import { HealthModule } from "./modules/health/health.module";
 import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
@@ -20,6 +21,7 @@ import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
     AccountModule,
     WhatsappModule,
     OrganizerModule,
+    SearchModule,
     HealthModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

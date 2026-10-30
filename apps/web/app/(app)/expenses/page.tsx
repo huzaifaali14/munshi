@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { categoryListSchema, expenseSchema, formatMoney, pageSchema } from "@munshi/contracts";
-import { apiGet } from "../../../lib/api";
+import { API, apiGet } from "../../../lib/api";
 import { STATUS_LABEL, formatDate } from "../../../lib/format";
 
 const FILTERS = ["q", "status", "category_id", "from", "to"] as const;
@@ -30,7 +30,15 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
 
   return (
     <main className="space-y-5">
-      <h1 className="text-2xl font-semibold tracking-tight">Expenses</h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight">Expenses</h1>
+        <a
+          href={`${API}/reports/export.csv?${new URLSearchParams({ type: "expense", ...(sp.from ? { from: sp.from } : {}), ...(sp.to ? { to: sp.to } : {}) })}`}
+          className="text-sm text-stone-600 underline"
+        >
+          Export CSV
+        </a>
+      </div>
 
       {pending.items.length > 0 && sp.status !== "pending_review" && (
         <Link

@@ -39,10 +39,10 @@ Additions from the plan review:
 ## Specified modules not built
 
 - **Document vault** (upload, text extraction, expiry reminders). Tables exist; no API or UI.
-- **Cross-data search** (`POST /search`). Notes have full-text search; nothing spans everything.
+- **Search UI.** `POST /search` (notes, tasks, expenses, income) works and is tested; the dashboard has no search box yet.
 - **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
 - **Recurring income** (table exists, no worker) and **transfers/accounts** (deferred by the specification).
-- **CSV/PDF report export.**
+- **PDF reports.** CSV export of transactions works (`GET /reports/export.csv`, formula-injection safe) and is linked from Expenses.
 - **Real AI provider** for receipt extraction and free-form routing. Both sit behind `AiExtractionService` / `AiRouterService`; only a mock and a deterministic command parser exist.
 - **Evaluation harness and labeled receipt set**, which gate any automatic saving in production.
 - **Monitoring**, backups and restore drills, load tests.
