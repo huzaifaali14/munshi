@@ -1,11 +1,11 @@
 import { Module } from "@nestjs/common";
-import { receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
+import { documentAnalysisSchema, receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
 import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
-import { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { AiDocumentService, AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type DocumentAnalysisResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { AiUsageService } from "./ai-usage.service";
 import { completeJson } from "./openai.client";
-import { OpenAiExtractionService, OpenAiRouterService } from "./openai.services";
+import { OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService } from "./openai.services";
 import { routeByRules } from "./rule-router";
 
 class NotConfiguredExtractionService extends AiExtractionService {
@@ -47,6 +47,20 @@ export class MockExtractionService extends AiExtractionService {
       extraction = parsed.data;
     }
     return { extraction, provider: "mock", model: "mock", promptVersion: "mock-1", latencyMs: Date.now() - started, costMicros: 0 };
+  }
+}
+
+class NotConfiguredDocumentService extends AiDocumentService {
+  async analyzeDocument(): Promise<DocumentAnalysisResult> {
+    throw new AiNotConfiguredError("no AI provider configured");
+  }
+}
+
+/** Development only: finds nothing, so uploads exercise the pipeline without a model. */
+class MockDocumentService extends AiDocumentService {
+  async analyzeDocument(): Promise<DocumentAnalysisResult> {
+    const analysis = documentAnalysisSchema.parse({ document_type: null, title: null, expiry_date: null, extracted_text: null });
+    return { analysis, provider: "mock", model: "mock", promptVersion: "mock-1", latencyMs: 0, costMicros: 0 };
   }
 }
 
@@ -105,10 +119,21 @@ function requireOpenAiKey() {
         return new NotConfiguredExtractionService();
       },
     },
+    {
+      provide: AiDocumentService,
+      useFactory: (): AiDocumentService => {
+        if (env.AI_PROVIDER === "mock") {
+          if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
+          return new MockDocumentService();
+        }
+        if (env.AI_PROVIDER === "openai") return new OpenAiDocumentService(requireOpenAiKey());
+        return new NotConfiguredDocumentService();
+      },
+    },
   ],
-  exports: [AiExtractionService, AiRouterService, AiUsageService],
+  exports: [AiExtractionService, AiRouterService, AiDocumentService, AiUsageService],
 })
 export class AiModule {}
 
-export { AiExtractionService, AiNotConfiguredError, ExtractionInvalidError };
+export { AiDocumentService, AiExtractionService, AiNotConfiguredError, ExtractionInvalidError };
 export type { ReceiptExtractionInput, ReceiptExtractionResult };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ExtractionInvalidError } from "./extraction";
 import { costOf, OpenAiBadOutputError } from "./openai.client";
-import { OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
+import { documentMessages, OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
 import { RouterOutputInvalidError } from "./router";
 
 const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs: 1, costMicros: 0 });
@@ -71,5 +71,28 @@ describe("cost accounting", () => {
   it("prices tokens per million", () => {
     assert.equal(costOf({ prompt_tokens: 1000, completion_tokens: 200 }, 0.15, 0.6), 270);
     assert.equal(costOf(undefined, 0.15, 0.6), 0);
+  });
+});
+
+describe("OpenAI document analysis", () => {
+  const input = { bytes: Buffer.from("%PDF-1.4"), mime: "application/pdf", filename: "fridge.pdf", today: "2026-11-03" };
+  const valid = { document_type: "warranty", title: "Fridge warranty", expiry_date: "2027-03-01", expiry_confidence: 0.9, extracted_text: "Valid until 01/03/2027" };
+
+  it("accepts a valid analysis and caps the stored text", async () => {
+    const r = await new OpenAiDocumentService(completion({ ...valid, extracted_text: "x".repeat(50_000) })).analyzeDocument(input);
+    assert.equal(r.analysis.document_type, "warranty");
+    assert.equal(r.analysis.extracted_text!.length, 20_000);
+  });
+
+  it("rejects an unknown type or a malformed date", async () => {
+    await assert.rejects(new OpenAiDocumentService(completion({ ...valid, document_type: "passport" })).analyzeDocument(input), ExtractionInvalidError);
+    await assert.rejects(new OpenAiDocumentService(completion({ ...valid, expiry_date: "next March" })).analyzeDocument(input), ExtractionInvalidError);
+  });
+
+  it("sends PDFs as files and images as images", () => {
+    const pdf = documentMessages(input)[1]!.content;
+    assert.ok(Array.isArray(pdf) && pdf.some((p) => p.type === "file"));
+    const img = documentMessages({ ...input, mime: "image/png" })[1]!.content;
+    assert.ok(Array.isArray(img) && img.some((p) => p.type === "image_url"));
   });
 });

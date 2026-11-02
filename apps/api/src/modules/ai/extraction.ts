@@ -1,4 +1,4 @@
-import type { ReceiptExtraction } from "@munshi/contracts";
+import type { DocumentAnalysis, ReceiptExtraction } from "@munshi/contracts";
 
 export interface ReceiptExtractionInput {
   image: Buffer;
@@ -32,4 +32,26 @@ export class ExtractionInvalidError extends Error {}
  */
 export abstract class AiExtractionService {
   abstract extractReceipt(input: ReceiptExtractionInput): Promise<ReceiptExtractionResult>;
+}
+
+export interface DocumentAnalysisInput {
+  bytes: Buffer;
+  /** Sniffed from the bytes: application/pdf or an image type. */
+  mime: string;
+  filename: string | null;
+  today: string;
+}
+
+export interface DocumentAnalysisResult {
+  analysis: DocumentAnalysis;
+  provider: string;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+  costMicros: number;
+}
+
+/** Same contract as AiExtractionService: only the file and minimal context go out; transient failures throw ordinary errors. */
+export abstract class AiDocumentService {
+  abstract analyzeDocument(input: DocumentAnalysisInput): Promise<DocumentAnalysisResult>;
 }

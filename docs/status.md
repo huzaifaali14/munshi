@@ -38,7 +38,8 @@ Additions from the plan review:
 
 ## Specified modules not built
 
-- **Document vault**: upload/list/search/edit/download/delete API built and smoke-tested (`scripts/smoke/documents.py`); dashboard page built (upload, edit, download, delete) and checked in a browser; documents are included in search. Text extraction (OCR) and expiry reminders are open.
+- **Document vault**: upload/list/search/edit/download/delete API built and smoke-tested (`scripts/smoke/documents.py`); dashboard page built (upload, edit, download, delete) and checked in a browser; documents are included in search. 
+- **Document analysis**: a Postgres-queued worker (`document-analysis.service.ts`, 20 s tick, SKIP LOCKED + lease, 3 attempts, counted against the daily AI cap) sends each upload to OpenAI vision/PDF input and fills OCR text, type, title and expiry date. User edits always win; expiry below 0.7 confidence is ignored. Expiry reminders (30 and 7 days before, 09:00 local; one near-immediate if already inside the window) are ordinary reminders keyed `doc-expiry:<id>:<date>:<lead>` and re-planned on edit or delete. Verified with a fake OpenAI server (`scripts/smoke/document_analysis.py`, 15 checks); **not** verified against the real OpenAI API.
 - **Search UI**: `/search` page built (notes, tasks, expenses, income, documents), checked in a browser only for the empty-result path; results rendering was not viewed.
 - **Voice notes** and **documents** via WhatsApp (users are told they are not supported yet).
 - **Recurring rules**: worker and API built and smoke-tested (`scripts/smoke/recurring.py`); dashboard section on the Income page renders but the create/pause/delete buttons were not clicked through in a browser. Still deferred: **transfers/accounts** (deferred by the specification).

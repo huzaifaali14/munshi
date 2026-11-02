@@ -4,6 +4,7 @@ import type { DocumentRecord } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
+import { DocumentExpiryService } from "./document-expiry.service";
 import { StorageService } from "../../common/storage/storage.module";
 import { env } from "../../config/env";
 import { sniffImageMime } from "../whatsapp/media-type";
@@ -58,6 +59,7 @@ export class DocumentsService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly storage: StorageService,
+    private readonly expiry: DocumentExpiryService,
   ) {}
 
   async upload(userId: string, bytes: Buffer, filename: string | null): Promise<DocumentRecord> {
@@ -79,9 +81,9 @@ export class DocumentsService {
         toDto(
           (
             await c.query<Row>(
-              `INSERT INTO documents (user_id, storage_key, filename, title, mime_type, size_bytes, sha256, status)
-               VALUES ($1, $2, $3, $3, $4, $5, $6, 'ready') RETURNING ${COLUMNS}`,
-              [userId, key, filename, mime, bytes.length, sha],
+              `INSERT INTO documents (user_id, storage_key, filename, title, mime_type, size_bytes, sha256, status, analysis_status)
+               VALUES ($1, $2, $3, $3, $4, $5, $6, 'ready', $7) RETURNING ${COLUMNS}`,
+              [userId, key, filename, mime, bytes.length, sha, env.AI_PROVIDER ? "pending" : "skipped"],
             )
           ).rows[0]!,
         ),
@@ -120,6 +122,9 @@ export class DocumentsService {
       const row = (await c.query<Row>(`UPDATE documents SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING ${COLUMNS}`, values)).rows[0];
       if (!row) throw new NotFoundException();
       return toDto(row);
+    }).then(async (dto) => {
+      if (patch.expiry_date !== undefined || patch.title !== undefined) await this.expiry.sync(userId, id, dto.title, dto.expiry_date);
+      return dto;
     });
   }
 
@@ -137,5 +142,6 @@ export class DocumentsService {
       (await c.query("UPDATE documents SET deleted_at = now() WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [id, userId])).rowCount,
     );
     if (!n) throw new NotFoundException();
+    await this.expiry.sync(userId, id, "", null);
   }
 }

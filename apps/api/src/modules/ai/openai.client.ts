@@ -1,8 +1,13 @@
 import { env } from "../../config/env";
 
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail: "high" } }
+  | { type: "file"; file: { filename: string; file_data: string } };
+
 export interface ChatMessage {
   role: "system" | "user";
-  content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: "high" } }>;
+  content: string | ContentPart[];
 }
 
 export interface JsonCompletion {

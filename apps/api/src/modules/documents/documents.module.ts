@@ -3,8 +3,11 @@ import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { documentListQuerySchema, documentUpdateSchema, type AuthUser } from "@munshi/contracts";
 import { parseOrThrow } from "../../common/validation";
+import { AiModule } from "../ai/ai.module";
 import { AuthModule } from "../auth/auth.module";
 import { CurrentUser, SessionGuard } from "../auth/session.guard";
+import { DocumentAnalysisService } from "./document-analysis.service";
+import { DocumentExpiryService } from "./document-expiry.service";
 import { cleanFilename, DocumentsService } from "./documents.service";
 
 /** The upload body is the raw file (see main.ts); the name travels in the X-Filename header. */
@@ -51,5 +54,5 @@ export class DocumentsController {
   }
 }
 
-@Module({ imports: [AuthModule], controllers: [DocumentsController], providers: [DocumentsService], exports: [DocumentsService] })
+@Module({ imports: [AuthModule, AiModule], controllers: [DocumentsController], providers: [DocumentsService, DocumentExpiryService, DocumentAnalysisService], exports: [DocumentsService] })
 export class DocumentsModule {}

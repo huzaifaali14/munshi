@@ -191,4 +191,14 @@ export const documentListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+/** What the model may return for a document. Dates and types are validated again before anything is stored. */
+export const documentAnalysisSchema = z.object({
+  document_type: z.enum(DOCUMENT_TYPES).nullable(),
+  title: z.string().trim().max(200).nullable().transform((v) => v || null),
+  expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  expiry_confidence: z.number().min(0).max(1).default(0),
+  extracted_text: z.string().nullable().transform((v) => (v ? v.slice(0, 20_000) : null)),
+});
+
 export type DocumentRecord = z.infer<typeof documentSchema>;
+export type DocumentAnalysis = z.infer<typeof documentAnalysisSchema>;
