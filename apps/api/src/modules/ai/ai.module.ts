@@ -2,10 +2,10 @@ import { Module } from "@nestjs/common";
 import { documentAnalysisSchema, receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
 import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
-import { AiDocumentService, AiExtractionService, AiNotConfiguredError, ExtractionInvalidError, type DocumentAnalysisResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError, type DocumentAnalysisResult, type TranscriptionResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { AiUsageService } from "./ai-usage.service";
 import { completeJson } from "./openai.client";
-import { OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService } from "./openai.services";
+import { OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService, OpenAiTranscriptionService } from "./openai.services";
 import { routeByRules } from "./rule-router";
 
 class NotConfiguredExtractionService extends AiExtractionService {
@@ -61,6 +61,12 @@ class MockDocumentService extends AiDocumentService {
   async analyzeDocument(): Promise<DocumentAnalysisResult> {
     const analysis = documentAnalysisSchema.parse({ document_type: null, title: null, expiry_date: null, extracted_text: null });
     return { analysis, provider: "mock", model: "mock", promptVersion: "mock-1", latencyMs: 0, costMicros: 0 };
+  }
+}
+
+class NotConfiguredTranscriptionService extends AiTranscriptionService {
+  async transcribe(): Promise<TranscriptionResult> {
+    throw new AiNotConfiguredError("no AI provider configured");
   }
 }
 
@@ -130,10 +136,20 @@ function requireOpenAiKey() {
         return new NotConfiguredDocumentService();
       },
     },
+    {
+      provide: AiTranscriptionService,
+      useFactory: (): AiTranscriptionService => {
+        if (env.AI_PROVIDER === "openai") {
+          requireOpenAiKey();
+          return new OpenAiTranscriptionService();
+        }
+        return new NotConfiguredTranscriptionService();
+      },
+    },
   ],
-  exports: [AiExtractionService, AiRouterService, AiDocumentService, AiUsageService],
+  exports: [AiExtractionService, AiRouterService, AiDocumentService, AiTranscriptionService, AiUsageService],
 })
 export class AiModule {}
 
-export { AiDocumentService, AiExtractionService, AiNotConfiguredError, ExtractionInvalidError };
+export { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError };
 export type { ReceiptExtractionInput, ReceiptExtractionResult };

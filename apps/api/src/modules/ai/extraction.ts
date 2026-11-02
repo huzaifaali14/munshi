@@ -55,3 +55,22 @@ export interface DocumentAnalysisResult {
 export abstract class AiDocumentService {
   abstract analyzeDocument(input: DocumentAnalysisInput): Promise<DocumentAnalysisResult>;
 }
+
+export interface TranscriptionInput {
+  bytes: Buffer;
+  mime: string;
+  ext: string;
+}
+
+export interface TranscriptionResult {
+  text: string;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  costMicros: number;
+}
+
+/** Speech to text for voice notes. The transcript is treated exactly like a typed message afterwards. */
+export abstract class AiTranscriptionService {
+  abstract transcribe(input: TranscriptionInput): Promise<TranscriptionResult>;
+}

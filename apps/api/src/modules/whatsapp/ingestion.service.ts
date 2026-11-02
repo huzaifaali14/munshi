@@ -42,11 +42,11 @@ export class IngestionService {
 
     const inserted = await this.pool.query<{ id: string }>(
       `INSERT INTO inbound_messages
-         (user_id, provider_message_id, wa_id, message_type, text, media_id, media_storage_key, reply_to_provider_id, received_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9))
+         (user_id, provider_message_id, wa_id, message_type, text, media_id, media_storage_key, reply_to_provider_id, received_at, media_filename)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10)
        ON CONFLICT (provider_message_id) DO NOTHING
        RETURNING id`,
-      [userId, m.id, m.from, m.type, text, media?.id ?? null, mediaStorageKey, m.context?.id ?? null, Number(m.timestamp)],
+      [userId, m.id, m.from, m.type, text, media?.id ?? null, mediaStorageKey, m.context?.id ?? null, Number(m.timestamp), m.document?.filename?.slice(0, 300) ?? null],
     );
 
     let id = inserted.rows[0]?.id;

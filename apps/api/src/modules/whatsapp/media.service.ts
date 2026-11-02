@@ -4,7 +4,7 @@ import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { StorageService } from "../../common/storage/storage.module";
 import { env } from "../../config/env";
-import { ImageMime, sniffImageMime } from "./media-type";
+import { AudioKind, ImageMime, sniffAudio, sniffImageMime } from "./media-type";
 
 export class MediaRejectedError extends Error {
   constructor(readonly reason: "too_large" | "unsupported_type" | "download_failed") {
@@ -33,8 +33,8 @@ export class MediaService {
     private readonly storage: StorageService,
   ) {}
 
-  /** Fetches an image once, validates it by content, and keeps our own copy (Meta media URLs are temporary). */
-  async fetchImage(userId: string, msg: MediaRow): Promise<StoredMedia> {
+  /** Fetches media once and keeps our own copy (Meta media URLs are temporary); later attempts read the copy. */
+  private async fetchBytes(userId: string, msg: MediaRow): Promise<{ key: string; bytes: Buffer }> {
     const key = msg.media_storage_key ?? `${userId}/inbound/${msg.id}`;
     let bytes: Buffer;
 
@@ -47,9 +47,27 @@ export class MediaService {
     }
 
     if (bytes.length > env.MAX_MEDIA_BYTES) throw new MediaRejectedError("too_large");
+    return { key, bytes };
+  }
+
+  /** Validates by content; the declared MIME type is never trusted. */
+  async fetchImage(userId: string, msg: MediaRow): Promise<StoredMedia> {
+    const { key, bytes } = await this.fetchBytes(userId, msg);
     const mime = sniffImageMime(bytes);
     if (!mime) throw new MediaRejectedError("unsupported_type");
     return { key, mime, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, bytes };
+  }
+
+  /** Raw bytes of a document message; the vault validates the type. */
+  async fetchFile(userId: string, msg: MediaRow): Promise<Buffer> {
+    return (await this.fetchBytes(userId, msg)).bytes;
+  }
+
+  async fetchAudio(userId: string, msg: MediaRow): Promise<{ bytes: Buffer; kind: AudioKind }> {
+    const { bytes } = await this.fetchBytes(userId, msg);
+    const kind = sniffAudio(bytes);
+    if (!kind) throw new MediaRejectedError("unsupported_type");
+    return { bytes, kind };
   }
 
   private async download(mediaId: string | null): Promise<Buffer> {

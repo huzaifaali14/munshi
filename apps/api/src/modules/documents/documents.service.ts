@@ -63,6 +63,11 @@ export class DocumentsService {
   ) {}
 
   async upload(userId: string, bytes: Buffer, filename: string | null): Promise<DocumentRecord> {
+    return (await this.store(userId, bytes, filename)).document;
+  }
+
+  /** `created` is false when the same file was already in the vault. */
+  async store(userId: string, bytes: Buffer, filename: string | null): Promise<{ document: DocumentRecord; created: boolean }> {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new BadRequestException("Empty upload");
     if (bytes.length > env.MAX_MEDIA_BYTES) throw new PayloadTooLargeException("File is too large");
     const mime = sniffDocumentMime(bytes);
@@ -72,13 +77,14 @@ export class DocumentsService {
     const existing = await withUserScope(this.pool, userId, async (c) =>
       (await c.query<Row>(`SELECT ${COLUMNS} FROM documents WHERE user_id = $1 AND sha256 = $2 AND deleted_at IS NULL`, [userId, sha])).rows[0],
     );
-    if (existing) return toDto(existing);
+    if (existing) return { document: toDto(existing), created: false };
 
     const key = `${userId}/documents/${randomUUID()}`;
     await this.storage.put(key, bytes);
     try {
-      return await withUserScope(this.pool, userId, async (c) =>
-        toDto(
+      return await withUserScope(this.pool, userId, async (c) => ({
+        created: true,
+        document: toDto(
           (
             await c.query<Row>(
               `INSERT INTO documents (user_id, storage_key, filename, title, mime_type, size_bytes, sha256, status, analysis_status)
@@ -87,11 +93,11 @@ export class DocumentsService {
             )
           ).rows[0]!,
         ),
-      );
+      }));
     } catch (err) {
       await this.storage.delete(key).catch(() => undefined);
       // A concurrent identical upload won the unique index: return that record.
-      if ((err as { code?: string }).code === "23505") return this.upload(userId, bytes, filename);
+      if ((err as { code?: string }).code === "23505") return this.store(userId, bytes, filename);
       throw err;
     }
   }

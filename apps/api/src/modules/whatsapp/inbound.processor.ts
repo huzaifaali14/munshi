@@ -2,15 +2,19 @@ import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from 
 import { DelayedError, Worker } from "bullmq";
 import type IORedis from "ioredis";
 import type { Pool } from "@munshi/db";
+import { env } from "../../config/env";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserLock } from "../../common/database/tx";
 import { INBOUND_QUEUE_NAME, InboundJob, REDIS } from "../../common/queue/queue.module";
+import { DocumentsService, sniffDocumentMime, cleanFilename } from "../documents/documents.service";
 import { ReceiptPipeline } from "../finance/receipt.pipeline";
 import { OrchestratorService } from "../orchestration/orchestrator.service";
 import { IngestionService } from "./ingestion.service";
 import { extractLinkCode } from "./link-code";
 import { LinkingService } from "./linking.service";
 import { MediaRejectedError, MediaService } from "./media.service";
+import { parseSaveCaption } from "./media-type";
+import { VoiceService } from "./voice.service";
 import { WhatsappClient } from "../messaging/whatsapp.client";
 
 interface InboundRow {
@@ -21,6 +25,7 @@ interface InboundRow {
   message_type: string;
   media_id: string | null;
   media_storage_key: string | null;
+  media_filename: string | null;
   reply_to_provider_id: string | null;
   status: string;
 }
@@ -33,8 +38,8 @@ const TURN_RETRY_MS = 300;
 const TURN_STALE_MINUTES = 5;
 
 const MEDIA_REJECTED_REPLY: Record<string, string> = {
-  too_large: "That file is too large. Please send a smaller photo.",
-  unsupported_type: "I can only read JPEG, PNG or WebP photos for receipts.",
+  too_large: "That file is too large. Please send a smaller one.",
+  unsupported_type: "I can read JPEG, PNG or WebP photos, save PDFs and photos as documents, and transcribe voice notes.",
   download_failed: "I couldn't download that file. Please try sending it again.",
 };
 
@@ -52,6 +57,8 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     private readonly whatsapp: WhatsappClient,
     private readonly media: MediaService,
     private readonly receipts: ReceiptPipeline,
+    private readonly documents: DocumentsService,
+    private readonly voice: VoiceService,
     private readonly orchestrator: OrchestratorService,
   ) {}
 
@@ -103,7 +110,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
 
   async process(inboundMessageId: string): Promise<void> {
     const { rows } = await this.pool.query<InboundRow>(
-      "SELECT id, user_id, wa_id, text, message_type, media_id, media_storage_key, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
+      "SELECT id, user_id, wa_id, text, message_type, media_id, media_storage_key, media_filename, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
       [inboundMessageId],
     );
     const msg = rows[0];
@@ -139,7 +146,12 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   }
 
   private async handleLinked(msg: InboundRow, userId: string): Promise<void> {
-    if (msg.message_type === "image") return this.handleReceiptImage(msg, userId);
+    if (msg.message_type === "image") {
+      const save = parseSaveCaption(msg.text);
+      return save ? this.handleDocument(msg, userId, save.name) : this.handleReceiptImage(msg, userId);
+    }
+    if (msg.message_type === "document") return this.handleDocument(msg, userId, msg.media_filename);
+    if (msg.message_type === "audio") return this.handleVoice(msg, userId);
 
     if (msg.message_type === "text" && msg.text) {
       const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text, replyToProviderId: msg.reply_to_provider_id });
@@ -147,9 +159,50 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
       return this.reply(userId, msg, result.reply);
     }
 
-    // Voice notes and documents are not supported yet.
     await this.finish(msg.id, "done", null);
-    await this.reply(userId, msg, "I can read text and receipt photos for now. Voice notes and documents are coming later.");
+    await this.reply(userId, msg, "I can read text, receipt photos and voice notes, and save documents. Send a PDF or a photo captioned \"save\".");
+  }
+
+  private async handleDocument(msg: InboundRow, userId: string, name: string | null): Promise<void> {
+    try {
+      const bytes = await this.media.fetchFile(userId, msg);
+      if (!sniffDocumentMime(bytes)) throw new MediaRejectedError("unsupported_type");
+      const { document, created } = await this.documents.store(userId, bytes, cleanFilename(name ?? undefined));
+      await this.finish(msg.id, "done", null);
+      await this.reply(
+        userId,
+        msg,
+        created
+          ? `Saved “${document.title}” to your documents.${env.AI_PROVIDER === "openai" ? " I'll read it and remind you before it expires, if it has an expiry date." : ""}`
+          : `“${document.title}” is already in your documents.`,
+      );
+    } catch (err) {
+      if (!(err instanceof MediaRejectedError)) throw err;
+      await this.finish(msg.id, "failed", err.reason);
+      await this.reply(userId, msg, err.reason === "unsupported_type" ? "I can only save PDFs and JPEG, PNG or WebP photos." : MEDIA_REJECTED_REPLY[err.reason]!);
+    }
+  }
+
+  private async handleVoice(msg: InboundRow, userId: string): Promise<void> {
+    try {
+      let text = msg.text;
+      if (!text) {
+        const heard = await this.voice.transcribe(userId, msg);
+        if (!heard.ok) {
+          await this.finish(msg.id, "failed", heard.error);
+          return this.reply(userId, msg, heard.reply);
+        }
+        text = heard.text;
+      }
+      const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text, replyToProviderId: msg.reply_to_provider_id });
+      await this.finish(msg.id, result.status, result.error);
+      const heardAs = text.length > 200 ? `${text.slice(0, 199)}…` : text;
+      await this.reply(userId, msg, `🎙 “${heardAs}”\n${result.reply}`);
+    } catch (err) {
+      if (!(err instanceof MediaRejectedError)) throw err;
+      await this.finish(msg.id, "failed", err.reason);
+      await this.reply(userId, msg, err.reason === "unsupported_type" ? "I couldn't play that audio. Please try again or type it." : MEDIA_REJECTED_REPLY[err.reason]!);
+    }
   }
 
   private async handleReceiptImage(msg: InboundRow, userId: string): Promise<void> {

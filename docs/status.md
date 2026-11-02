@@ -56,3 +56,5 @@ Additions from the plan review:
 3. **Meta**: business verification, token type, template approval, and confirmation that this product fits Meta's current rules for AI assistants.
 4. **Auto-save thresholds**: set only after measuring per-field precision on real receipts (target in the spec: 98% total precision, 95% date and merchant).
 5. **Backup retention** for deleted users, and each provider's retention.
+
+- **WhatsApp documents and voice notes**: a PDF or image document message is saved to the vault (sniffed by content, deduped by hash, then analysed like a dashboard upload); a photo captioned "save ..." goes to the vault instead of the receipt reader. Voice notes are transcribed with OpenAI (`OPENAI_TRANSCRIBE_MODEL`, flat per-call cost estimate `OPENAI_TRANSCRIBE_MICROS_PER_CALL`, counted against the daily AI cap), the transcript is saved on the message before acting (retries never re-bill), then it runs through the normal router and the reply echoes what was heard so it can be undone. Verified with fake Graph and OpenAI servers (`scripts/smoke/whatsapp_media.py`, 12 checks); **not** verified with real WhatsApp media or the real transcription API.

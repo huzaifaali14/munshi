@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sniffImageMime } from "./media-type";
+import { parseSaveCaption, sniffAudio, sniffImageMime } from "./media-type";
 
 describe("sniffImageMime", () => {
   it("detects images by magic bytes", () => {
@@ -13,5 +13,34 @@ describe("sniffImageMime", () => {
     assert.equal(sniffImageMime(Buffer.from("<html><script>alert(1)</script>")), null);
     assert.equal(sniffImageMime(Buffer.from("%PDF-1.7")), null);
     assert.equal(sniffImageMime(Buffer.alloc(0)), null);
+  });
+});
+
+describe("sniffAudio", () => {
+  it("detects voice note formats by content", () => {
+    assert.equal(sniffAudio(Buffer.from("OggS\x00\x02"))?.ext, "ogg");
+    assert.equal(sniffAudio(Buffer.from("ID3\x04\x00"))?.ext, "mp3");
+    assert.equal(sniffAudio(Buffer.concat([Buffer.alloc(4), Buffer.from("ftypM4A "), Buffer.alloc(4)]))?.ext, "m4a");
+    assert.equal(sniffAudio(Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVEfmt ")]))?.ext, "wav");
+  });
+
+  it("rejects anything else", () => {
+    assert.equal(sniffAudio(Buffer.from("<html>")), null);
+    assert.equal(sniffAudio(Buffer.from("%PDF-1.4")), null);
+    assert.equal(sniffAudio(Buffer.alloc(0)), null);
+  });
+});
+
+describe("parseSaveCaption", () => {
+  it("recognises save captions and returns the rest as the name", () => {
+    assert.deepEqual(parseSaveCaption("save: Fridge warranty"), { name: "Fridge warranty" });
+    assert.deepEqual(parseSaveCaption("Save"), { name: null });
+    assert.deepEqual(parseSaveCaption("document - passport"), { name: "passport" });
+  });
+
+  it("leaves ordinary captions to the receipt reader", () => {
+    assert.equal(parseSaveCaption("lunch"), null);
+    assert.equal(parseSaveCaption("saved 200 on fuel"), null);
+    assert.equal(parseSaveCaption(null), null);
   });
 });

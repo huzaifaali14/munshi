@@ -1,6 +1,7 @@
+import { env } from "../../config/env";
 import { documentAnalysisSchema, receiptExtractionSchema, routerResultSchema } from "@munshi/contracts";
-import { AiDocumentService, AiExtractionService, ExtractionInvalidError, type DocumentAnalysisInput, type DocumentAnalysisResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
-import { completeJson, OpenAiBadOutputError, type ChatMessage, type ContentPart } from "./openai.client";
+import { AiDocumentService, AiExtractionService, AiTranscriptionService, type TranscriptionInput, type TranscriptionResult, ExtractionInvalidError, type DocumentAnalysisInput, type DocumentAnalysisResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { completeJson, OpenAiBadOutputError, transcribeAudio, type ChatMessage, type ContentPart } from "./openai.client";
 import { AiRouterService, RouterOutputInvalidError, type RoutedResult, type RouterInput } from "./router";
 import { HELP, routeByRules } from "./rule-router";
 
@@ -110,6 +111,22 @@ export class OpenAiDocumentService extends AiDocumentService {
     const parsed = documentAnalysisSchema.safeParse(out.json);
     if (!parsed.success) throw new ExtractionInvalidError(parsed.error.message);
     return { analysis: parsed.data, provider: "openai", model: out.model, promptVersion: DOCUMENT_PROMPT_VERSION, latencyMs: out.latencyMs, costMicros: out.costMicros };
+  }
+}
+
+export class OpenAiTranscriptionService extends AiTranscriptionService {
+  constructor(private readonly run: typeof transcribeAudio = transcribeAudio) {
+    super();
+  }
+
+  async transcribe(input: TranscriptionInput): Promise<TranscriptionResult> {
+    try {
+      const out = await this.run(input);
+      return { ...out, provider: "openai", costMicros: env.OPENAI_TRANSCRIBE_MICROS_PER_CALL };
+    } catch (err) {
+      if (err instanceof OpenAiBadOutputError) throw new ExtractionInvalidError(err.message);
+      throw err;
+    }
   }
 }
 

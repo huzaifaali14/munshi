@@ -44,6 +44,9 @@ const envSchema = z.object({
   OPENAI_BASE_URL: z.string().url().default("https://api.openai.com/v1"),
   OPENAI_INPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
   OPENAI_OUTPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
+  OPENAI_TRANSCRIBE_MODEL: z.string().min(1).default("gpt-4o-mini-transcribe"),
+  /** Flat estimate per voice note in micro-USD (the API bills by audio length, which we do not parse). */
+  OPENAI_TRANSCRIBE_MICROS_PER_CALL: z.coerce.number().int().nonnegative().default(0),
   OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
   /** Per user per day, in millionths of a USD (1000000 = $1). Needs the OPENAI_*_USD_PER_MTOK prices to mean anything. */
   DAILY_AI_COST_LIMIT_MICROS: z.coerce.number().int().nonnegative().default(1000000),

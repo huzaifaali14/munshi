@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ExtractionInvalidError } from "./extraction";
 import { costOf, OpenAiBadOutputError } from "./openai.client";
-import { documentMessages, OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
+import { documentMessages, OpenAiDocumentService, OpenAiTranscriptionService, OpenAiExtractionService, OpenAiRouterService, receiptMessages, routerMessages } from "./openai.services";
 import { RouterOutputInvalidError } from "./router";
 
 const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs: 1, costMicros: 0 });
@@ -94,5 +94,20 @@ describe("OpenAI document analysis", () => {
     assert.ok(Array.isArray(pdf) && pdf.some((p) => p.type === "file"));
     const img = documentMessages({ ...input, mime: "image/png" })[1]!.content;
     assert.ok(Array.isArray(img) && img.some((p) => p.type === "image_url"));
+  });
+});
+
+describe("OpenAI transcription", () => {
+  const audio = { bytes: Buffer.from("OggS"), mime: "audio/ogg", ext: "ogg" };
+
+  it("returns the transcript", async () => {
+    const r = await new OpenAiTranscriptionService(async () => ({ text: "spent 700 on tea", model: "m", latencyMs: 1 })).transcribe(audio);
+    assert.equal(r.text, "spent 700 on tea");
+    assert.equal(r.provider, "openai");
+  });
+
+  it("maps bad output to a permanent error and lets transient ones through", async () => {
+    await assert.rejects(new OpenAiTranscriptionService(async () => { throw new OpenAiBadOutputError("x"); }).transcribe(audio), ExtractionInvalidError);
+    await assert.rejects(new OpenAiTranscriptionService(async () => { throw new Error("status 503"); }).transcribe(audio), (e) => !(e instanceof ExtractionInvalidError));
   });
 });

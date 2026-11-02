@@ -48,3 +48,23 @@ export async function completeJson(messages: ChatMessage[], opts: { fetchImpl?: 
 export function costOf(usage: { prompt_tokens?: number; completion_tokens?: number } | undefined, inPrice = env.OPENAI_INPUT_USD_PER_MTOK, outPrice = env.OPENAI_OUTPUT_USD_PER_MTOK): number {
   return Math.ceil((usage?.prompt_tokens ?? 0) * inPrice + (usage?.completion_tokens ?? 0) * outPrice);
 }
+
+/** Audio transcription. Same error policy as completeJson: transient failures throw, bodies are never echoed. */
+export async function transcribeAudio(input: { bytes: Buffer; mime: string; ext: string }, opts: { fetchImpl?: typeof fetch } = {}): Promise<{ text: string; model: string; latencyMs: number }> {
+  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
+  const started = Date.now();
+  const form = new FormData();
+  form.set("model", env.OPENAI_TRANSCRIBE_MODEL);
+  form.set("response_format", "json");
+  form.set("file", new Blob([new Uint8Array(input.bytes)], { type: input.mime }), `voice.${input.ext}`);
+  const res = await (opts.fetchImpl ?? fetch)(`${env.OPENAI_BASE_URL}/audio/transcriptions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
+    body: form,
+    signal: AbortSignal.timeout(env.OPENAI_TIMEOUT_MS * 2),
+  });
+  if (!res.ok) throw new Error(`OpenAI transcription failed with status ${res.status}`);
+  const body = (await res.json()) as { text?: unknown };
+  if (typeof body.text !== "string") throw new OpenAiBadOutputError("transcription has no text");
+  return { text: body.text.trim(), model: env.OPENAI_TRANSCRIBE_MODEL, latencyMs: Date.now() - started };
+}
