@@ -74,6 +74,21 @@ describe("cost accounting", () => {
   });
 });
 
+describe("OpenAI router tolerance", () => {
+  it("accepts a model that omits optional fields it means as null", async () => {
+    const out = await new OpenAiRouterService(completion({ actions: [{ type: "expense.create", payload: { merchant: "Jalal Sons Bakery", amount_minor: 300000, currency: "PKR" } }] })).route(routerInput);
+    const a = out.actions[0]!;
+    assert.equal(a.type, "expense.create");
+    if (a.type === "expense.create") assert.deepEqual([a.payload.transaction_date, a.payload.category, a.payload.payment_method], [null, null, null]);
+    assert.equal(out.needs_clarification, false);
+  });
+
+  it("still rejects a missing amount or a malformed date", async () => {
+    await assert.rejects(new OpenAiRouterService(completion({ actions: [{ type: "expense.create", payload: { merchant: "x", currency: "PKR" } }] })).route(routerInput), RouterOutputInvalidError);
+    await assert.rejects(new OpenAiRouterService(completion({ actions: [{ type: "expense.create", payload: { merchant: "x", amount_minor: 100, currency: "PKR", transaction_date: "yesterday" } }] })).route(routerInput), RouterOutputInvalidError);
+  });
+});
+
 describe("OpenAI document analysis", () => {
   const input = { bytes: Buffer.from("%PDF-1.4"), mime: "application/pdf", filename: "fridge.pdf", today: "2026-11-03" };
   const valid = { document_type: "warranty", title: "Fridge warranty", expiry_date: "2027-03-01", expiry_confidence: 0.9, extracted_text: "Valid until 01/03/2027" };

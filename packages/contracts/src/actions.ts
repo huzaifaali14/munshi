@@ -3,20 +3,23 @@ import { currencyCodeSchema, minorAmountSchema } from "./money";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
+/** Models often omit a field they mean as null. Treat a missing key and an explicit null the same. */
+const orNull = <T extends z.ZodTypeAny>(schema: T) => schema.nullish().transform((v): z.infer<T> | null => v ?? null);
+
 export const expenseDraftSchema = z.object({
-  merchant: z.string().min(1).nullable(),
-  transaction_date: isoDate.nullable(),
+  merchant: orNull(z.string().min(1)),
+  transaction_date: orNull(isoDate),
   amount_minor: minorAmountSchema,
   currency: currencyCodeSchema,
-  category: z.string().nullable(),
-  payment_method: z.string().nullable(),
+  category: orNull(z.string()),
+  payment_method: orNull(z.string()),
 });
 
 export const incomeDraftSchema = z.object({
   source: z.string().min(1),
   amount_minor: minorAmountSchema,
   currency: currencyCodeSchema,
-  received_on: isoDate.nullable(),
+  received_on: orNull(isoDate),
 });
 
 export const noteDraftSchema = z.object({
@@ -64,7 +67,7 @@ export const intentActionSchema = z.discriminatedUnion("type", [
 
 export const routerResultSchema = z.object({
   actions: z.array(intentActionSchema),
-  needs_clarification: z.boolean(),
+  needs_clarification: z.boolean().default(false),
 });
 
 export type IntentAction = z.infer<typeof intentActionSchema>;
