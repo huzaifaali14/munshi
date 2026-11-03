@@ -1,4 +1,5 @@
-import { CURRENCY_EXPONENTS, parseMajor, type IntentAction, type RouterResult } from "@munshi/contracts";
+import { parsePeriodPhrase } from "../../common/period";
+import { CURRENCY_EXPONENTS, parseMajor, type IntentAction, type QUERY_OPERATIONS, type RouterResult } from "@munshi/contracts";
 import type { RouterInput } from "./router";
 
 /** Moves the decimal point right without floating-point arithmetic ("1.1", 3 -> "1100"). */
@@ -37,7 +38,7 @@ const RECURRENCE: [RegExp, string][] = [
 ];
 
 export const HELP =
-  'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", or a receipt photo.';
+  'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", "report", "biggest expense last month", "top items", or a receipt photo.';
 
 const act = (...actions: IntentAction[]): RouterResult => ({ actions, needs_clarification: false });
 const clarify = (question: string): RouterResult => ({ actions: [{ type: "clarify", payload: { question } }], needs_clarification: true });
@@ -94,6 +95,28 @@ export function routeByRules(input: RouterInput): RouterResult {
     const amount = toMinor(m[1]!, m[2], currency);
     if (amount == null) return clarify("I couldn't read that amount. Try something like: received 250000 from salary.");
     return act({ type: "income.create", payload: { source: m[4]!.trim() || "Income", amount_minor: amount, currency, received_on: null } });
+  }
+
+  // Questions about spending. A period phrase ("last month", "this year") is optional and defaults to this month.
+  const periodIn = (rest: string) => (rest.trim() ? parsePeriodPhrase(rest) : "this_month");
+  const ask = (operation: (typeof QUERY_OPERATIONS)[number], rest: string, extra: Record<string, unknown> = {}) => {
+    const period = periodIn(rest);
+    return period ? act({ type: "query", payload: { operation, params: { period, ...extra } } }) : clarify('Which period? For example: "last month", "this year" or "last 30 days".');
+  };
+  if ((m = text.match(/^(?:report|statement)\b([\s\S]*)$/i))) return ask("report", m[1]!.replace(/^\s*(?:for|of)\b/i, ""));
+  if ((m = text.match(/^(?:biggest|largest|highest|max(?:imum)?)\s+(expense|expenses|spend|spending|income)\b([\s\S]*)$/i))) {
+    return ask("top_transactions", m[2]!, { type: /income/i.test(m[1]!) ? "income" : "expense", limit: 1 });
+  }
+  if ((m = text.match(/^top\s+(expenses|merchants|items|categories|income)\b([\s\S]*)$/i))) {
+    const what = m[1]!.toLowerCase();
+    if (what === "merchants") return ask("top_merchants", m[2]!);
+    if (what === "items") return ask("top_items", m[2]!);
+    if (what === "categories") return ask("category_totals", m[2]!);
+    return ask("top_transactions", m[2]!, { type: what === "income" ? "income" : "expense" });
+  }
+  if ((m = text.match(/^(?:average|avg|stats|statistics)\b([\s\S]*)$/i))) {
+    const income = /\bincome\b/i.test(m[1]!);
+    return ask("stats", m[1]!.replace(/\b(?:expenses?|spending|spend|income)\b/gi, ""), { type: income ? "income" : "expense" });
   }
 
   if (/^summary\b/i.test(text)) return act({ type: "query", payload: { operation: "summary", params: {} } });

@@ -6,6 +6,7 @@ import { todayInTimeZone } from "../../common/time";
 import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
 import { AMOUNT, CURRENCY, currencyOf, toMinor } from "../ai/rule-router";
+import { AnalyticsService } from "../finance/analytics.service";
 import { ReportsService } from "../finance/reports.service";
 import { TransactionsService } from "../finance/transactions.service";
 import { NotesService } from "../organizer/notes.service";
@@ -72,7 +73,7 @@ interface PendingPayload {
 }
 
 const HELP_TEXT =
-  'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "search <words>" or "recent expenses". Send a receipt photo to log it.';
+  'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "report last month", "biggest expense this year", "top merchants", "top items", "search <words>" or "recent expenses". Send a receipt photo to log it.';
 const PENDING_TTL_MINUTES = 15;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
@@ -103,6 +104,7 @@ export class OrchestratorService {
     private readonly tasks: TasksService,
     private readonly reminders: RemindersService,
     private readonly reports: ReportsService,
+    private readonly analytics: AnalyticsService,
   ) {}
 
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
@@ -437,6 +439,9 @@ export class OrchestratorService {
   // ---------- read-only queries ----------
 
   private async query(userId: string, op: string, params: Record<string, unknown>): Promise<string> {
+    if (["top_transactions", "top_merchants", "top_items", "stats", "report"].includes(op) || (["summary", "category_totals"].includes(op) && Object.keys(params).length > 0)) {
+      return this.analytics.answer(userId, op, params);
+    }
     if (op === "summary") {
       const s = await this.reports.summary(userId, {});
       if (s.currencies.length === 0) return "Nothing recorded this month yet.";

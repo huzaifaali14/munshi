@@ -83,6 +83,22 @@ describe("routeByRules", () => {
     assert.equal(only("recent expenses").type, "query");
   });
 
+  it("spending questions with periods", () => {
+    assert.deepEqual(only("biggest expense last month"), { type: "query", payload: { operation: "top_transactions", params: { period: "last_month", type: "expense", limit: 1 } } });
+    assert.deepEqual(only("Maximum spending till now"), { type: "query", payload: { operation: "top_transactions", params: { period: "all_time", type: "expense", limit: 1 } } });
+    assert.deepEqual(only("largest income this year"), { type: "query", payload: { operation: "top_transactions", params: { period: "this_year", type: "income", limit: 1 } } });
+    assert.deepEqual(only("top merchants"), { type: "query", payload: { operation: "top_merchants", params: { period: "this_month" } } });
+    assert.deepEqual(only("top items last 30 days"), { type: "query", payload: { operation: "top_items", params: { period: "last_30_days" } } });
+    assert.deepEqual(only("report for last month"), { type: "query", payload: { operation: "report", params: { period: "last_month" } } });
+    assert.deepEqual(only("report"), { type: "query", payload: { operation: "report", params: { period: "this_month" } } });
+    assert.deepEqual(only("average expenses this week"), { type: "query", payload: { operation: "stats", params: { period: "this_week", type: "expense" } } });
+  });
+
+  it("asks for the period when the one given is not understood", () => {
+    const r = route("report for the monsoon");
+    assert.equal(r.needs_clarification, true);
+  });
+
   it("never invents an action for unknown text", () => {
     const r = route("what is the weather like");
     assert.equal(r.needs_clarification, true);

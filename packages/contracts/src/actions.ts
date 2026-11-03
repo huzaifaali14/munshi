@@ -44,8 +44,24 @@ export const documentDraftSchema = z.object({
   title: z.string().nullable().optional(),
 });
 
+export const QUERY_OPERATIONS = ["summary", "category_totals", "search", "list_transactions", "top_transactions", "top_merchants", "top_items", "stats", "report"] as const;
+
+export const QUERY_PERIODS = ["today", "yesterday", "this_week", "last_week", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "last_year", "all_time"] as const;
+
+/** Parameters the analytics queries accept. Unknown keys are ignored; wrong types are rejected, never guessed at. */
+export const analyticsParamsSchema = z.object({
+  period: z.enum(QUERY_PERIODS).default("this_month"),
+  from: isoDate.optional(),
+  to: isoDate.optional(),
+  type: z.enum(["expense", "income"]).default("expense"),
+  category: z.string().trim().min(1).max(80).optional(),
+  merchant: z.string().trim().min(1).max(80).optional(),
+  limit: z.coerce.number().int().min(1).max(10).default(5),
+});
+export type AnalyticsParams = z.infer<typeof analyticsParamsSchema>;
+
 export const queryDraftSchema = z.object({
-  operation: z.enum(["summary", "category_totals", "search", "list_transactions"]),
+  operation: z.enum(QUERY_OPERATIONS),
   params: z.record(z.unknown()).default({}),
 });
 
