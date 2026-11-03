@@ -123,6 +123,7 @@ export class DocumentAnalysisService implements OnModuleInit, OnApplicationShutd
               document_type = COALESCE(document_type, $4),
               title = CASE WHEN title IS NOT DISTINCT FROM filename AND $5::text IS NOT NULL THEN $5 ELSE title END,
               expiry_date = COALESCE(expiry_date, $6::date),
+              metadata = CASE WHEN expiry_date IS NULL AND $6::date IS NOT NULL THEN metadata || '{"expiry_source":"ai"}' ELSE metadata END,
               analysis_status = 'done'
             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
         RETURNING title, to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date`,

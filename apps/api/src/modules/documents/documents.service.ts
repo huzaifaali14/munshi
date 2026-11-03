@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { BadRequestException, Inject, Injectable, NotFoundException, PayloadTooLargeException, UnsupportedMediaTypeException } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, NotFoundException, PayloadTooLargeException, UnprocessableEntityException, UnsupportedMediaTypeException } from "@nestjs/common";
 import type { DocumentRecord } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
@@ -19,10 +19,12 @@ interface Row {
   size_bytes: number;
   document_type: DocType;
   expiry_date: string | null;
+  expiry_source: "user" | "ai" | null;
+  analysis_status: DocumentRecord["analysis_status"];
   created_at: Date;
 }
 
-const COLUMNS = "id, title, filename, mime_type, size_bytes, document_type, to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date, created_at";
+const COLUMNS = "id, title, filename, mime_type, size_bytes, document_type, to_char(expiry_date, 'YYYY-MM-DD') AS expiry_date, metadata->>'expiry_source' AS expiry_source, analysis_status, created_at";
 
 const toDto = (r: Row): DocumentRecord => ({
   id: r.id,
@@ -32,6 +34,8 @@ const toDto = (r: Row): DocumentRecord => ({
   size_bytes: r.size_bytes,
   document_type: r.document_type,
   expiry_date: r.expiry_date,
+  expiry_source: r.expiry_date ? r.expiry_source : null,
+  analysis_status: r.analysis_status,
   created_at: r.created_at.toISOString(),
 });
 
@@ -124,6 +128,8 @@ export class DocumentsService {
       values.push(val);
       sets.push(`${col} = $${values.length}`);
     }
+    // A date the user typed (or cleared) is theirs from now on.
+    if (patch.expiry_date !== undefined) sets.push(patch.expiry_date ? `metadata = metadata || '{"expiry_source":"user"}'` : `metadata = metadata - 'expiry_source'`);
     return withUserScope(this.pool, userId, async (c) => {
       const row = (await c.query<Row>(`UPDATE documents SET ${sets.join(", ")} WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING ${COLUMNS}`, values)).rows[0];
       if (!row) throw new NotFoundException();
@@ -131,6 +137,22 @@ export class DocumentsService {
     }).then(async (dto) => {
       if (patch.expiry_date !== undefined || patch.title !== undefined) await this.expiry.sync(userId, id, dto.title, dto.expiry_date);
       return dto;
+    });
+  }
+
+  /** Queues another read of the file. Only blanks are filled, so edits the user made stay. */
+  async rescan(userId: string, id: string): Promise<DocumentRecord> {
+    if (!env.AI_PROVIDER) throw new UnprocessableEntityException("Document reading isn't set up");
+    return withUserScope(this.pool, userId, async (c) => {
+      const row = (
+        await c.query<Row>(
+          `UPDATE documents SET analysis_status = 'pending', analysis_attempts = 0, analysis_after = now(), metadata = metadata - 'analysis_error'
+            WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND analysis_status <> 'pending' RETURNING ${COLUMNS}`,
+          [id, userId],
+        )
+      ).rows[0];
+      if (!row) throw new NotFoundException();
+      return toDto(row);
     });
   }
 

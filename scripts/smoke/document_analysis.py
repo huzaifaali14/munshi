@@ -46,7 +46,7 @@ def check(name, cond, extra=""): print(("PASS " if cond else "FAIL ") + name + (
 psql("INSERT INTO users(google_sub,email,name) VALUES ('da-a','da-a@x.com','a') ON CONFLICT DO NOTHING")
 uid = psql("SELECT id FROM users WHERE google_sub='da-a'"); tok = "da-token-a-123456"
 psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day') ON CONFLICT DO NOTHING")
-psql(f"DELETE FROM reminders WHERE user_id='{uid}'; DELETE FROM documents WHERE user_id='{uid}'")
+psql(f"DELETE FROM extraction_runs WHERE user_id='{uid}'; DELETE FROM reminders WHERE user_id='{uid}'; DELETE FROM documents WHERE user_id='{uid}'")
 
 def up(name, marker):
     s, d = req("POST", "/documents", tok, raw=b"%PDF-1.4\n" + marker.encode(), headers={"content-type": "application/pdf", "x-filename": name})
@@ -63,6 +63,7 @@ check("all four processed", psql(f"SELECT count(*) FROM documents WHERE user_id=
 s, docs = req("GET", "/documents", tok); by = {x["id"]: x for x in docs}
 f = by[fridge["id"]]
 check("fridge: type, title, expiry filled", f["document_type"] == "warranty" and f["title"] == "Samsung fridge warranty" and f["expiry_date"] == soon, str(f))
+check("AI-read expiry is marked as such", f["expiry_source"] == "ai" and f["analysis_status"] == "done", str(f))
 s, r = req("GET", "/documents?q=refrigerator", tok); check("search finds OCR text", [x["id"] for x in r] == [fridge["id"]], str(r))
 check("low-confidence expiry ignored", by[blurry["id"]]["expiry_date"] is None and st(blurry) == "done")
 t = by[typed["id"]]
@@ -71,6 +72,11 @@ check("contract-breaking output marks failed", st(bad) == "failed" and by[bad["i
 check("PDF sent as a file part", any(p["type"] == "file" for u in seen for p in u))
 check("cost/runs recorded", psql(f"SELECT count(*) FROM extraction_runs WHERE user_id='{uid}' AND entity_type='document'") == "3")
 
+s, r = req("POST", f"/documents/{bad['id']}/rescan", tok)
+check("failed document can be queued again", s == 200 and r["analysis_status"] == "pending", str((s, r)))
+s, r = req("POST", f"/documents/{bad['id']}/rescan", tok)
+check("rescan of a pending document is refused", s == 404, str(s))
+
 keys = lambda status: psql(f"SELECT dedupe_key FROM reminders WHERE user_id='{uid}' AND dedupe_key LIKE 'doc-expiry:{fridge['id']}:%' AND status='{status}' ORDER BY 1").splitlines()
 check("one reminder planned (7 days before)", keys("active") == [f"doc-expiry:{fridge['id']}:{soon}:7"], str(keys("active")))
 check("reminder fires at 09:00 user-local", psql(f"SELECT to_char(next_fire_at AT TIME ZONE (SELECT timezone FROM users WHERE id='{uid}'),'HH24:MI') FROM reminders WHERE user_id='{uid}' AND dedupe_key LIKE 'doc-expiry:{fridge['id']}:%'") == "09:00")
@@ -78,7 +84,8 @@ check("reminder fires at 09:00 user-local", psql(f"SELECT to_char(next_fire_at A
 later = (date.today() + timedelta(days=90)).isoformat()
 req("PATCH", f"/documents/{fridge['id']}", tok, {"expiry_date": later})
 check("changing the date re-plans", sorted(keys("active")) == sorted([f"doc-expiry:{fridge['id']}:{later}:30", f"doc-expiry:{fridge['id']}:{later}:7"]) and keys("cancelled") == [f"doc-expiry:{fridge['id']}:{soon}:7"], f"{keys('active')} {keys('cancelled')}")
-req("PATCH", f"/documents/{fridge['id']}", tok, {"expiry_date": soon})
+s, r = req("PATCH", f"/documents/{fridge['id']}", tok, {"expiry_date": soon})
+check("a user-set date is marked as the user's", r["expiry_source"] == "user", str(r))
 check("changing back re-arms the earlier reminder", f"doc-expiry:{fridge['id']}:{soon}:7" in keys("active") and len(keys("active")) == 1, str(keys("active")))
 req("PATCH", f"/documents/{fridge['id']}", tok, {"expiry_date": None})
 check("clearing the date cancels all", keys("active") == [])

@@ -171,6 +171,9 @@ export const documentSchema = z.object({
   size_bytes: z.number().int(),
   document_type: z.enum(DOCUMENT_TYPES).nullable(),
   expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),
+  /** Who set the expiry date: the user, or the model reading the file (worth a second look). */
+  expiry_source: z.enum(["user", "ai"]).nullable(),
+  analysis_status: z.enum(["pending", "done", "failed", "skipped"]),
   created_at: z.string(),
 });
 

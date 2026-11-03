@@ -49,12 +49,16 @@ export function DocumentRow({ doc }: { doc: DocumentRecord }) {
         <p className="truncate font-medium">{doc.title}</p>
         <p className="text-sm text-stone-600">
           {[doc.document_type, size(doc.size_bytes), doc.expiry_date ? `expires ${formatDate(doc.expiry_date)}` : null].filter(Boolean).join(" · ")}
+          {doc.expiry_source === "ai" && <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800">date read by AI, please check</span>}
+          {doc.analysis_status === "pending" && <span className="ml-2 text-xs text-stone-500">reading…</span>}
+          {doc.analysis_status === "failed" && <span className="ml-2 text-xs text-red-700">couldn't read this file</span>}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <a href={`${API_URL}/documents/${doc.id}/file`} className={ghostBtn}>
           Download
         </a>
+        {(doc.analysis_status === "failed" || doc.analysis_status === "skipped") && <ActionButton path={`/documents/${doc.id}/rescan`} method="POST" label="Read again" className={ghostBtn} />}
         <button className={ghostBtn} onClick={() => setEditing(true)}>
           Edit
         </button>

@@ -33,6 +33,13 @@ export class DocumentsController {
     return this.documents.update(u.id, id, parseOrThrow(documentUpdateSchema, body));
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post(":id/rescan")
+  @HttpCode(200)
+  rescan(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.documents.rescan(u.id, id);
+  }
+
   @Get(":id/file")
   async file(@CurrentUser() u: AuthUser, @Param("id", ParseUUIDPipe) id: string, @Res() res: Response) {
     const f = await this.documents.file(u.id, id);
