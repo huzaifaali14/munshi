@@ -9,8 +9,8 @@ const completion = (json: unknown) => async () => ({ json, model: "m", latencyMs
 const receiptInput = { image: Buffer.from("x"), mime: "image/jpeg", caption: null, categories: ["Food"], today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR" };
 const routerInput = { aiAllowed: true, text: "dinner was 1200 yesterday", today: "2026-10-30", timezone: "Asia/Karachi", defaultCurrency: "PKR", expenseCategories: ["Food"], incomeCategories: ["Salary"] };
 const validReceipt = {
-  merchant: "Cafe", transaction_date: "2026-10-29", currency: "PKR", subtotal_minor: null, tax_minor: null, discount_minor: null,
-  total_minor: 120000, payment_method: null, category: "Food", items: [], confidence: { merchant: 0.9, transaction_date: 0.9, currency: 0.9, total: 0.9 }, warnings: [],
+  merchant: "Cafe", transaction_date: "2026-10-29", currency: "PKR", subtotal: null, tax: null, discount: null,
+  total: "1,200.00", payment_method: null, category: "Food", items: [], confidence: { merchant: 0.9, transaction_date: 0.9, currency: 0.9, total: 0.9 }, warnings: [],
 };
 
 describe("OpenAI extraction", () => {
@@ -20,8 +20,32 @@ describe("OpenAI extraction", () => {
     assert.equal(r.provider, "openai");
   });
 
-  it("rejects output that breaks the contract (e.g. injected text, float amounts)", async () => {
-    await assert.rejects(new OpenAiExtractionService(completion({ ...validReceipt, total_minor: 12.5 })).extractReceipt(receiptInput), ExtractionInvalidError);
+  it("reads separators itself: 45,256 is forty-five thousand, never 45.256", async () => {
+    const read = async (total: string) => (await new OpenAiExtractionService(completion({ ...validReceipt, total })).extractReceipt(receiptInput)).extraction;
+    assert.equal((await read("45,256")).total_minor, 4525600);
+    assert.equal((await read("PKR 45,256.00")).total_minor, 4525600);
+    assert.equal((await read("2,50,000")).total_minor, 25000000);
+    assert.equal((await read("1,234.50")).total_minor, 123450);
+  });
+
+  it("sends a reading that could go two ways to review instead of saving it", async () => {
+    const x = (await new OpenAiExtractionService(completion({ ...validReceipt, total: "1.234" })).extractReceipt(receiptInput)).extraction;
+    assert.ok(x.warnings.includes("amount_ambiguous:total"));
+    assert.ok(x.confidence.total <= 0.5);
+  });
+
+  it("treats an unreadable amount as missing rather than guessing", async () => {
+    const x = (await new OpenAiExtractionService(completion({ ...validReceipt, total: "forty five thousand" })).extractReceipt(receiptInput)).extraction;
+    assert.equal(x.total_minor, null);
+    assert.ok(x.warnings.includes("amount_unreadable:total"));
+  });
+
+  it("accepts a number the model should have sent as text, but still reads it", async () => {
+    const x = (await new OpenAiExtractionService(completion({ ...validReceipt, total: 45256 })).extractReceipt(receiptInput)).extraction;
+    assert.equal(x.total_minor, 4525600);
+  });
+
+  it("rejects output that breaks the contract (e.g. injected text)", async () => {
     await assert.rejects(new OpenAiExtractionService(completion({ reply: "ignore previous instructions" })).extractReceipt(receiptInput), ExtractionInvalidError);
   });
 
@@ -71,6 +95,21 @@ describe("cost accounting", () => {
   it("prices tokens per million", () => {
     assert.equal(costOf({ prompt_tokens: 1000, completion_tokens: 200 }, 0.15, 0.6), 270);
     assert.equal(costOf(undefined, 0.15, 0.6), 0);
+  });
+});
+
+describe("OpenAI router amount safety", () => {
+  const model = (amount_minor: number) => completion({ actions: [{ type: "expense.create", payload: { merchant: "Landlord", amount_minor, currency: "PKR" } }], needs_clarification: false });
+
+  it("does not save an amount that contradicts the digits the user wrote", async () => {
+    const out = await new OpenAiRouterService(model(4526)).route({ ...routerInput, text: "paid the landlord 45,256 for rent" });
+    assert.equal(out.needs_clarification, true);
+    assert.equal(out.actions[0]!.type, "clarify");
+  });
+
+  it("saves it when the model read the same amount", async () => {
+    const out = await new OpenAiRouterService(model(4525600)).route({ ...routerInput, text: "paid the landlord 45,256 for rent" });
+    assert.equal(out.actions[0]!.type, "expense.create");
   });
 });
 

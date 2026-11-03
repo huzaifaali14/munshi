@@ -1,13 +1,14 @@
 import { env } from "../../config/env";
-import { documentAnalysisSchema, receiptExtractionSchema, routerResultSchema } from "@munshi/contracts";
+import { documentAnalysisSchema, receiptModelOutputSchema, routerResultSchema, toReceiptExtraction } from "@munshi/contracts";
 import { AiDocumentService, AiExtractionService, AiTranscriptionService, type TranscriptionInput, type TranscriptionResult, ExtractionInvalidError, type DocumentAnalysisInput, type DocumentAnalysisResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { completeJson, OpenAiBadOutputError, transcribeAudio, type ChatMessage, type ContentPart } from "./openai.client";
 import { AiRouterService, RouterOutputInvalidError, type RoutedResult, type RouterInput } from "./router";
+import { guardAmounts } from "./amount-guard";
 import { HELP, routeByRules } from "./rule-router";
 
 type Completer = (messages: ChatMessage[]) => ReturnType<typeof completeJson>;
 
-export const RECEIPT_PROMPT_VERSION = "openai-receipt-1";
+export const RECEIPT_PROMPT_VERSION = "openai-receipt-2";
 export const ROUTER_PROMPT_VERSION = "openai-router-1";
 export const DOCUMENT_PROMPT_VERSION = "openai-document-1";
 
@@ -18,10 +19,10 @@ export function receiptMessages(input: ReceiptExtractionInput): ChatMessage[] {
   const system = [
     "You extract structured data from one photo of a receipt or invoice. Reply with a single JSON object only.",
     UNTRUSTED,
-    "Amounts are integers in the currency's minor units (e.g. 12.50 USD -> 1250; JPY has no minor unit). Never guess: use null for anything not clearly visible and add a short warning such as \"unreadable\", \"cropped\" or \"not_a_receipt\".",
+    "Amounts: copy each amount EXACTLY as it is printed, as a JSON string, with its separators and without any currency symbol or code (for example \"45,256\", \"1,234.50\", \"450\"). Never convert it to a number, never add, remove or move a separator, and never round. Commas and dots in the amount are printed characters to copy, not something to interpret. Use null for anything not clearly visible and add a short warning such as \"unreadable\", \"cropped\" or \"not_a_receipt\".",
     `Today is ${input.today} (${input.timezone}). transaction_date is YYYY-MM-DD as printed; if the year is missing or ambiguous use null. The user's default currency is ${input.defaultCurrency}, but only set currency if the receipt shows it.`,
     `category must be exactly one of ${JSON.stringify(input.categories)} or null.`,
-    'Shape: {"merchant","transaction_date","currency","subtotal_minor","tax_minor","discount_minor","total_minor","payment_method","category","items":[{"name","quantity","unit_price_minor","total_minor"}],"confidence":{"merchant","transaction_date","currency","total"},"warnings":[]}. Confidence values are 0..1 and reflect legibility, not plausibility.',
+    'Shape: {"merchant","transaction_date","currency","subtotal","tax","discount","total","payment_method","category","items":[{"name","quantity","unit_price","total"}],"confidence":{"merchant","transaction_date","currency","total"},"warnings":[]}. Confidence values are 0..1 and reflect legibility, not plausibility.',
   ].join("\n");
   const user: ChatMessage["content"] = [
     { type: "text", text: input.caption ? `Caption from the user: ${JSON.stringify(input.caption.slice(0, 300))}` : "No caption." },
@@ -59,6 +60,7 @@ export function routerMessages(input: RouterInput): ChatMessage[] {
     "You turn one personal-organizer chat message into proposed actions. Reply with a single JSON object only: {\"actions\":[...],\"needs_clarification\":boolean}. You have no tools; the server validates and runs your proposals.",
     UNTRUSTED,
     `Today is ${input.today} (${input.timezone}). Default currency ${input.defaultCurrency}.`,
+    "Amounts: a comma inside a written number is a thousands separator, never a decimal point (\"45,256\" is forty-five thousand two hundred fifty-six; PKR 45,256 is 4525600 minor units). \"k\" is thousand, \"lakh\" is 100,000, \"crore\" is 10,000,000. Only a dot marks a decimal.",
     "Action types and payloads:",
     '- expense.create {merchant, transaction_date|null, amount_minor (integer minor units), currency, category|null, payment_method|null}',
     '- income.create {source, amount_minor, currency, received_on|null}',
@@ -90,9 +92,11 @@ export class OpenAiExtractionService extends AiExtractionService {
       if (err instanceof OpenAiBadOutputError) throw new ExtractionInvalidError(err.message);
       throw err;
     }
-    const parsed = receiptExtractionSchema.safeParse(out.json);
-    if (!parsed.success) throw new ExtractionInvalidError(parsed.error.message);
-    return { extraction: parsed.data, provider: "openai", model: out.model, promptVersion: RECEIPT_PROMPT_VERSION, latencyMs: out.latencyMs, costMicros: out.costMicros };
+    // Every optional field may be missing, so an unrelated object would otherwise pass as an empty receipt.
+    const shaped = typeof out.json === "object" && out.json !== null && ("total" in out.json || "warnings" in out.json);
+    const parsed = receiptModelOutputSchema.safeParse(out.json);
+    if (!shaped || !parsed.success) throw new ExtractionInvalidError(parsed.success ? "not a receipt extraction" : parsed.error.message);
+    return { extraction: toReceiptExtraction(parsed.data, input.defaultCurrency), provider: "openai", model: out.model, promptVersion: RECEIPT_PROMPT_VERSION, latencyMs: out.latencyMs, costMicros: out.costMicros };
   }
 }
 
@@ -165,6 +169,6 @@ export class OpenAiRouterService extends AiRouterService {
     }
     const parsed = routerResultSchema.safeParse(normalizeRouterJson(out.json));
     if (!parsed.success) throw new RouterOutputInvalidError(parsed.error.message);
-    return { ...parsed.data, costMicros: out.costMicros };
+    return { ...guardAmounts(input.text, parsed.data), costMicros: out.costMicros };
   }
 }

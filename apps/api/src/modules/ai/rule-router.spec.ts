@@ -94,6 +94,18 @@ describe("routeByRules", () => {
     assert.deepEqual(only("average expenses this week"), { type: "query", payload: { operation: "stats", params: { period: "this_week", type: "expense" } } });
   });
 
+  it("reads separators the same way as receipts", () => {
+    const amountOf = (text: string) => {
+      const a = only(text);
+      return a.type === "expense.create" ? a.payload.amount_minor : null;
+    };
+    assert.equal(amountOf("spent 45,256 on rent"), 4525600);
+    assert.equal(amountOf("spent 45,256.50 on rent"), 4525650);
+    assert.equal(amountOf("spent 45,25 on tea"), 4525); // a comma before two digits is a decimal mark
+    assert.equal(amountOf("spent 1,23,456 on furniture"), 12345600);
+    assert.equal(amountOf("spent 2.5k on fuel"), 250000);
+  });
+
   it("asks for the period when the one given is not understood", () => {
     const r = route("report for the monsoon");
     assert.equal(r.needs_clarification, true);

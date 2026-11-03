@@ -1,5 +1,5 @@
 import { parsePeriodPhrase } from "../../common/period";
-import { CURRENCY_EXPONENTS, parseMajor, type IntentAction, type QUERY_OPERATIONS, type RouterResult } from "@munshi/contracts";
+import { CURRENCY_EXPONENTS, parseAmountText, type IntentAction, type QUERY_OPERATIONS, type RouterResult } from "@munshi/contracts";
 import type { RouterInput } from "./router";
 
 /** Moves the decimal point right without floating-point arithmetic ("1.1", 3 -> "1100"). */
@@ -16,10 +16,12 @@ export const AMOUNT = String.raw`(\d[\d,]*(?:\.\d+)?)(?:\s?(k|lakh|lac|m)\b)?`;
 const CURRENCY_WORDS: Record<string, string> = { rs: "PKR", rupees: "PKR", rupee: "PKR", dollars: "USD", dollar: "USD" };
 export const CURRENCY = String.raw`(?:\s*(${Object.keys(CURRENCY_EXPONENTS).join("|")}|rs\.?|rupees?|dollars?)\b\.?)?`;
 
+/** Typed amounts are read with the same separator rules as receipts, so "45,256" is always forty-five thousand. */
 export function toMinor(amount: string, suffix: string | undefined, currency: string): number | null {
-  const plain = amount.replace(/,/g, "");
-  const shifted = suffix ? shiftDecimal(plain, SUFFIX_ZEROS[suffix.toLowerCase()]!) : plain;
-  return parseMajor(shifted, CURRENCY_EXPONENTS[currency] ?? 2);
+  const parsed = parseAmountText(amount, CURRENCY_EXPONENTS[currency] ?? 2);
+  if (!parsed || parsed.ambiguous) return null;
+  const minor = suffix ? parsed.minor * 10 ** SUFFIX_ZEROS[suffix.toLowerCase()]! : parsed.minor;
+  return Number.isSafeInteger(minor) && minor > 0 ? minor : null;
 }
 
 export function currencyOf(word: string | undefined, fallback: string): string {
