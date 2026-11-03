@@ -1,10 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { analyticsParamsSchema, formatMoney, type AnalyticsParams } from "@munshi/contracts";
+import { analyticsParamsSchema, CURRENCY_EXPONENTS, convertParamsSchema, formatMoney, parseAmountWithSuffix, type AnalyticsParams } from "@munshi/contracts";
 import type { Pool, PoolClient } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
 import { previousRange, resolvePeriod, type DateRange } from "../../common/period";
 import { todayInTimeZone } from "../../common/time";
+import { convertMinor, crossRate, FxService, type RateTable } from "./fx.service";
 import { ReportsService } from "./reports.service";
 
 const escapeLike = (v: string) => `%${v.replace(/[%_\\]/g, "\\$&")}%`;
@@ -28,10 +29,12 @@ export class AnalyticsService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly reports: ReportsService,
+    private readonly fx: FxService,
   ) {}
 
   /** Returns the reply text for an analytics operation. Never throws for bad parameters. */
   async answer(userId: string, operation: string, rawParams: Record<string, unknown>): Promise<string> {
+    if (operation === "convert") return this.convert(rawParams);
     const parsed = analyticsParamsSchema.safeParse(rawParams);
     if (!parsed.success) return "I couldn't understand the period or filter in that question. Try: \"biggest expense last month\".";
     const p = parsed.data;
@@ -50,13 +53,13 @@ export class AnalyticsService {
         case "top_items":
           return this.topItems(c, filter, p.limit, p.rank);
         case "stats":
-          return this.stats(c, filter);
+          return this.stats(c, filter, p.convert_to);
         case "summary":
-          return this.summary(userId, range);
+          return this.summary(userId, range, p.convert_to);
         case "category_totals":
           return this.categories(userId, range, p.limit);
         case "report":
-          return this.report(c, userId, range);
+          return this.report(c, userId, range, p.convert_to);
         default:
           return "I can't answer that yet.";
       }
@@ -149,7 +152,7 @@ export class AnalyticsService {
     return `${this.heading(f, "Items you spent most on")}:\n${rows.map((r, i) => `${i + 1}. ${clip(r.name, 40)} · ${formatMoney(Number(r.total), r.currency)}${Number(r.n) > 1 ? ` (${r.n}×)` : ""}`).join("\n")}\n(Only receipts with an item list are counted.)`;
   }
 
-  private async stats(c: PoolClient, f: Filter): Promise<string> {
+  private async stats(c: PoolClient, f: Filter, convertTo?: string): Promise<string> {
     const w = this.where(f);
     const rows = (
       await c.query<{ currency: string; n: string; total: string; avg: string; max: string; min: string }>(
@@ -160,15 +163,16 @@ export class AnalyticsService {
     ).rows;
     if (rows.length === 0) return this.nothing(f);
     const noun = f.type === "income" ? "income" : "spending";
-    return `${this.heading(f, `Your ${noun}`)}:\n${rows
-      .map((r) => `${r.currency}: ${r.n} ${Number(r.n) === 1 ? "entry" : "entries"} · total ${formatMoney(Number(r.total), r.currency)} · average ${formatMoney(Number(r.avg), r.currency)} · largest ${formatMoney(Number(r.max), r.currency)} · smallest ${formatMoney(Number(r.min), r.currency)}`)
-      .join("\n")}`;
+    const lines = rows.map((r) => `${r.currency}: ${r.n} ${Number(r.n) === 1 ? "entry" : "entries"} · total ${formatMoney(Number(r.total), r.currency)} · average ${formatMoney(Number(r.avg), r.currency)} · largest ${formatMoney(Number(r.max), r.currency)} · smallest ${formatMoney(Number(r.min), r.currency)}`);
+    if (convertTo) lines.push(...(await this.combined([{ label: "total", parts: rows.map((r) => ({ currency: r.currency, minor: Number(r.total) })) }], convertTo)));
+    return `${this.heading(f, `Your ${noun}`)}:\n${lines.join("\n")}`;
   }
 
-  private async summary(userId: string, range: DateRange): Promise<string> {
+  private async summary(userId: string, range: DateRange, convertTo?: string): Promise<string> {
     const s = await this.reports.summary(userId, { from: range.from, to: range.to });
     if (s.currencies.length === 0) return `Nothing recorded for ${range.label}.`;
     const lines = s.currencies.map((x) => `${x.currency}: income ${formatMoney(x.income_minor, x.currency)} · spent ${formatMoney(x.net_expense_minor, x.currency)} · net ${formatMoney(x.net_flow_minor, x.currency)}`);
+    if (convertTo) lines.push(...(await this.combined(this.currencyFigures(s.currencies), convertTo)));
     if (s.pending_review_count) lines.push(`${s.pending_review_count} record(s) await your review and are not counted.`);
     return `${range.label[0]!.toUpperCase()}${range.label.slice(1)}:\n${lines.join("\n")}`;
   }
@@ -180,7 +184,7 @@ export class AnalyticsService {
   }
 
   /** One message that answers "how did I do": totals, change vs the previous period, categories, merchants, largest expense. */
-  private async report(c: PoolClient, userId: string, range: DateRange): Promise<string> {
+  private async report(c: PoolClient, userId: string, range: DateRange, convertTo?: string): Promise<string> {
     const s = await this.reports.summary(userId, { from: range.from, to: range.to });
     if (s.currencies.length === 0) return `Nothing recorded for ${range.label}.`;
     const base: Filter = { userId, type: "expense", range };
@@ -197,6 +201,8 @@ export class AnalyticsService {
       }
       out.push(`${cur.currency}: income ${formatMoney(cur.income_minor, cur.currency)} · spent ${formatMoney(cur.net_expense_minor, cur.currency)}${change} · net ${formatMoney(cur.net_flow_minor, cur.currency)}`);
     }
+
+    if (convertTo) out.push(...(await this.combined(this.currencyFigures(s.currencies), convertTo)));
 
     const w = this.where(base);
     const cats = (
@@ -229,5 +235,55 @@ export class AnalyticsService {
     if (s.pending_review_count) out.push(`${s.pending_review_count} record(s) await your review and are not counted.`);
     out.push("Full statement: Statement page in the dashboard.");
     return out.join("\n");
+  }
+
+  // ---------- currency conversion ----------
+
+  private currencyFigures(currencies: Array<{ currency: string; income_minor: number; net_expense_minor: number; net_flow_minor: number }>) {
+    return [
+      { label: "income", parts: currencies.map((c) => ({ currency: c.currency, minor: c.income_minor })) },
+      { label: "spent", parts: currencies.map((c) => ({ currency: c.currency, minor: c.net_expense_minor })) },
+      { label: "net", parts: currencies.map((c) => ({ currency: c.currency, minor: c.net_flow_minor })) },
+    ];
+  }
+
+  private rateNote(table: RateTable): string {
+    return `Rates as of ${table.updatedAt.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })} (ExchangeRate-API), indicative only`;
+  }
+
+  /** Adds the per-currency figures together in one currency. Currencies without a rate are named instead of dropped silently. */
+  private async combined(figures: Array<{ label: string; parts: Array<{ currency: string; minor: number }> }>, to: string): Promise<string[]> {
+    const table = await this.fx.table();
+    if (!table) return [`I couldn't fetch exchange rates just now, so I can't show ${to} totals.`];
+    if (!table.rates[to]) return [`I don't have a rate for ${to}.`];
+    const missing = new Set<string>();
+    const sums = figures.map((f) => {
+      let total = 0;
+      for (const p of f.parts) {
+        const v = p.currency === to ? p.minor : convertMinor(p.minor, p.currency, to, table);
+        if (v == null) missing.add(p.currency);
+        else total += v;
+      }
+      return `${f.label} ${formatMoney(total, to)}`;
+    });
+    const out = [`All in ${to} (approx.): ${sums.join(" · ")}`];
+    if (missing.size) out.push(`No rate for ${[...missing].join(", ")}, so it is left out.`);
+    out.push(this.rateNote(table));
+    return out;
+  }
+
+  private async convert(raw: Record<string, unknown>): Promise<string> {
+    const parsed = convertParamsSchema.safeParse(raw);
+    if (!parsed.success) return 'Tell me what to convert, for example: "convert 50 usd to pkr".';
+    const { amount, from, to } = parsed.data;
+    const read = parseAmountWithSuffix(amount, CURRENCY_EXPONENTS[from] ?? 2);
+    if (!read || read.ambiguous || read.minor <= 0) return `I couldn't read the amount "${amount}". Try something like: convert 50 usd to pkr.`;
+    if (from === to) return `${formatMoney(read.minor, from)} is already in ${to}.`;
+
+    const table = await this.fx.table();
+    if (!table) return "I couldn't fetch exchange rates just now. Please try again in a minute.";
+    const converted = convertMinor(read.minor, from, to, table);
+    if (converted == null) return `I don't have a rate for ${!table.rates[from] ? from : to}.`;
+    return `${formatMoney(read.minor, from)} ≈ ${formatMoney(converted, to)}\n1 ${from} = ${crossRate(from, to, table)} ${to}\n${this.rateNote(table)}`;
   }
 }

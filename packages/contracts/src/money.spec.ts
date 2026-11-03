@@ -97,3 +97,23 @@ describe("parseAmountText", () => {
     }
   });
 });
+
+import { normalizeCurrencyText } from "./money";
+
+describe("normalizeCurrencyText", () => {
+  it("accepts ISO codes in any case and common local symbols", () => {
+    assert.equal(normalizeCurrencyText("PKR"), "PKR");
+    assert.equal(normalizeCurrencyText("pkr"), "PKR");
+    assert.equal(normalizeCurrencyText("Rs."), "PKR");
+    assert.equal(normalizeCurrencyText("€"), "EUR");
+    assert.equal(normalizeCurrencyText(" £ "), "GBP");
+  });
+
+  it("returns null for ambiguous or missing values so the user is asked", () => {
+    assert.equal(normalizeCurrencyText("$"), null);
+    assert.equal(normalizeCurrencyText("¥"), null);
+    assert.equal(normalizeCurrencyText(""), null);
+    assert.equal(normalizeCurrencyText(null), null);
+    assert.equal(normalizeCurrencyText("rupiah??"), null);
+  });
+});

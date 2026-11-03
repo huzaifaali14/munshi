@@ -73,7 +73,7 @@ interface PendingPayload {
 }
 
 const HELP_TEXT =
-  'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "report last month", "biggest expense this year", "top merchants", "top items", "search <words>" or "recent expenses". Send a receipt photo to log it.';
+  'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "report last month", "biggest expense this year", "top merchants", "top items", "convert 50 usd to pkr", "search <words>" or "recent expenses". Send a receipt photo to log it.';
 const PENDING_TTL_MINUTES = 15;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
@@ -439,7 +439,7 @@ export class OrchestratorService {
   // ---------- read-only queries ----------
 
   private async query(userId: string, op: string, params: Record<string, unknown>): Promise<string> {
-    if (["top_transactions", "top_merchants", "top_items", "stats", "report"].includes(op) || (["summary", "category_totals"].includes(op) && Object.keys(params).length > 0)) {
+    if (["top_transactions", "top_merchants", "top_items", "stats", "report", "convert"].includes(op) || (["summary", "category_totals"].includes(op) && Object.keys(params).length > 0)) {
       return this.analytics.answer(userId, op, params);
     }
     if (op === "summary") {

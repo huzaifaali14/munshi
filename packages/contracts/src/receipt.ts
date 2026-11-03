@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CURRENCY_EXPONENTS, currencyCodeSchema, parseAmountText } from "./money";
+import { CURRENCY_EXPONENTS, currencyCodeSchema, normalizeCurrencyText, parseAmountText } from "./money";
 
 const minor = z.number().int().nonnegative().safe();
 const confidence = z.number().min(0).max(1);
@@ -36,6 +36,15 @@ export const receiptExtractionSchema = z.object({
 
 export type ReceiptExtraction = z.infer<typeof receiptExtractionSchema>;
 
+/** Quantity as models send it: a number, a numeric string, or null. Anything unusable means one. */
+const looseQuantity = z
+  .union([z.number(), z.string()])
+  .nullish()
+  .transform((v) => {
+    const n = typeof v === "string" ? Number(v.replace(",", ".")) : v;
+    return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : 1;
+  });
+
 /** An amount exactly as printed ("45,256"). Numbers are accepted and stringified, but the prompt asks for strings. */
 const printedAmount = z
   .union([z.string(), z.number()])
@@ -49,7 +58,7 @@ const printedAmount = z
 export const receiptModelOutputSchema = z.object({
   merchant: z.string().min(1).nullish().transform((v) => v ?? null),
   transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().transform((v) => v ?? null),
-  currency: currencyCodeSchema.nullish().transform((v) => v ?? null),
+  currency: z.string().nullish().transform((v) => normalizeCurrencyText(v)),
   subtotal: printedAmount,
   tax: printedAmount,
   discount: printedAmount,
@@ -57,7 +66,7 @@ export const receiptModelOutputSchema = z.object({
   payment_method: z.string().nullish().transform((v) => v ?? null),
   category: z.string().nullish().transform((v) => v ?? null),
   items: z
-    .array(z.object({ name: z.string().min(1), quantity: z.number().positive().default(1), unit_price: printedAmount, total: printedAmount }))
+    .array(z.object({ name: z.string().min(1), quantity: looseQuantity, unit_price: printedAmount, total: printedAmount }))
     .default([]),
   confidence: receiptExtractionSchema.shape.confidence.default({}),
   warnings: z.array(z.string()).default([]),

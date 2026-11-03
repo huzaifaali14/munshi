@@ -129,3 +129,31 @@ export function parseAmountText(input: string, exponent: number): ParsedAmount |
   const minor = Number(whole.replace(/^0+(?=\d)/, "") + fraction.padEnd(exponent, "0"));
   return Number.isSafeInteger(minor) && minor >= 0 ? { minor, ambiguous } : null;
 }
+
+const SUFFIX_ZEROS: Record<string, number> = { k: 3, thousand: 3, lakh: 5, lac: 5, m: 6, million: 6, crore: 7 };
+
+/** "2.5k", "45,256", "1.5 lakh" -> minor units, using the same separator rules as {@link parseAmountText}. */
+export function parseAmountWithSuffix(input: string, exponent: number): ParsedAmount | null {
+  const m = input.trim().match(/^(.*?)\s*(k|thousand|lakh|lac|m|million|crore)?$/i);
+  if (!m) return null;
+  const parsed = parseAmountText(m[1]!, exponent);
+  if (!parsed) return null;
+  if (!m[2]) return parsed;
+  const minor = parsed.minor * 10 ** SUFFIX_ZEROS[m[2].toLowerCase()]!;
+  return Number.isSafeInteger(minor) ? { minor, ambiguous: parsed.ambiguous } : null;
+}
+
+const CURRENCY_SYMBOLS: Record<string, string | null> = {
+  "rs": "PKR", "rs.": "PKR", "rupee": "PKR", "rupees": "PKR", "₨": "PKR", "پاکستانی روپے": "PKR",
+  "₹": "INR", "€": "EUR", "£": "GBP", "د.إ": "AED", "dhs": "AED", "dh": "AED", "sr": "SAR", "﷼": "SAR",
+  // Ambiguous symbols: better to ask than to pick a country.
+  "$": null, "¥": null, "kr": null, "r": null,
+};
+
+/** A currency as a model may print it ("PKR", "pkr", "Rs.", "€") -> ISO 4217 code, or null when it is missing or ambiguous. */
+export function normalizeCurrencyText(text: string | null | undefined): string | null {
+  const t = (text ?? "").trim();
+  if (!t) return null;
+  if (/^[A-Za-z]{3}$/.test(t)) return t.toUpperCase();
+  return CURRENCY_SYMBOLS[t.toLowerCase()] ?? null;
+}

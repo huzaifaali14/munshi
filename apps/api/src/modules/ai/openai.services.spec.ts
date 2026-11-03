@@ -40,6 +40,19 @@ describe("OpenAI extraction", () => {
     assert.ok(x.warnings.includes("amount_unreadable:total"));
   });
 
+  it("maps a printed currency symbol to its ISO code, and leaves ambiguous ones empty", async () => {
+    const run = async (currency: string) => (await new OpenAiExtractionService(completion({ ...validReceipt, currency })).extractReceipt(receiptInput)).extraction.currency;
+    assert.equal(await run("Rs."), "PKR");
+    assert.equal(await run("€"), "EUR");
+    assert.equal(await run("$"), null);
+  });
+
+  it("tolerates null, string or missing item quantities", async () => {
+    const items = [{ name: "Rice", quantity: null, unit_price: "9,800", total: "9,800" }, { name: "Oil", quantity: "2", unit_price: null, total: "5,450" }, { name: "Tea", total: "2,106" }];
+    const x = (await new OpenAiExtractionService(completion({ ...validReceipt, items })).extractReceipt(receiptInput)).extraction;
+    assert.deepEqual(x.items.map((i) => [i.quantity, i.total_minor]), [[1, 980000], [2, 545000], [1, 210600]]);
+  });
+
   it("accepts a number the model should have sent as text, but still reads it", async () => {
     const x = (await new OpenAiExtractionService(completion({ ...validReceipt, total: 45256 })).extractReceipt(receiptInput)).extraction;
     assert.equal(x.total_minor, 4525600);

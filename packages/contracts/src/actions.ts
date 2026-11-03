@@ -44,7 +44,7 @@ export const documentDraftSchema = z.object({
   title: z.string().nullable().optional(),
 });
 
-export const QUERY_OPERATIONS = ["summary", "category_totals", "search", "list_transactions", "top_transactions", "top_merchants", "top_items", "stats", "report"] as const;
+export const QUERY_OPERATIONS = ["summary", "category_totals", "search", "list_transactions", "top_transactions", "top_merchants", "top_items", "stats", "report", "convert"] as const;
 
 export const QUERY_PERIODS = ["today", "yesterday", "this_week", "last_week", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "last_year", "all_time"] as const;
 
@@ -59,7 +59,16 @@ export const analyticsParamsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(10).default(5),
   /** For merchant and item rankings: by money spent (default) or by how many times they appear. */
   rank: z.enum(["total", "count"]).default("total"),
+  /** Also express totals in this currency, using current exchange rates. */
+  convert_to: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()).optional(),
 });
+/** A currency conversion. `amount` is text as written ("45,256", "2.5k"); the server reads it, never the model. */
+export const convertParamsSchema = z.object({
+  amount: z.union([z.string(), z.number()]).default("1").transform(String),
+  from: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()),
+  to: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((v) => v.toUpperCase()),
+});
+
 export type AnalyticsParams = z.infer<typeof analyticsParamsSchema>;
 
 export const queryDraftSchema = z.object({

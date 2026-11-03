@@ -1,6 +1,8 @@
 """Spending questions over WhatsApp (rule-router commands) against seeded data, with a fake Graph API capturing replies.
 Start the API first (empty database):
-  GRAPH_API_BASE=http://localhost:4010 WHATSAPP_ACCESS_TOKEN=test WHATSAPP_PHONE_NUMBER_ID=1 AI_PROVIDER=mock node apps/api/dist/main.js"""
+  GRAPH_API_BASE=http://localhost:4010 WHATSAPP_ACCESS_TOKEN=test WHATSAPP_PHONE_NUMBER_ID=1 AI_PROVIDER=mock \\
+  FX_RATES_URL=http://localhost:4012/rates node apps/api/dist/main.js
+Currency conversion uses a fake rates server on :4012 (this script starts it)."""
 import json, os, subprocess, threading, time, urllib.request
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -17,6 +19,14 @@ class Fake(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(out)
     def log_message(self, *a): pass
 threading.Thread(target=HTTPServer(("localhost", 4010), Fake).serve_forever, daemon=True).start()
+
+RATES = {"USD": 1, "PKR": 276.692206, "EUR": 0.893269, "JPY": 157.896122}
+class FakeRates(BaseHTTPRequestHandler):
+    def do_GET(self):
+        out = json.dumps({"result": "success", "base_code": "USD", "time_last_update_unix": 1793664151, "rates": RATES}).encode()
+        self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(out)
+    def log_message(self, *a): pass
+threading.Thread(target=HTTPServer(("localhost", 4012), FakeRates).serve_forever, daemon=True).start()
 
 def psql(q): return subprocess.run(["docker","compose","exec","-T","postgres","psql","-U","munshi","-d","munshi","-At","-c",q],capture_output=True,text=True).stdout.strip()
 def link_wa(uid, wa): subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa], check=True)
@@ -78,8 +88,20 @@ r = ask(A_WA, "biggest expense on the moon"); check("unknown period asks instead
 r = ask(A_WA, "top expenses last 7 days"); check("top expenses list", r.index("12,000.00") < r.index("8,000.00") < r.index("3,000.00"), r)
 r = ask(B_WA, "biggest expense"); check("each user sees only their own data", "Yacht" in r and "Carrefour" not in r, r)
 r = ask(A_WA, "summary"); check("plain summary unchanged", r.startswith("This month:"), r)
+mock = lambda op, params: "mock:" + json.dumps({"actions": [{"type": "query", "payload": {"operation": op, "params": params}}], "needs_clarification": False})
+fmt = lambda n: f"{n/100:,.2f}"
+r = ask(A_WA, "convert 50 usd to pkr"); check("converts USD to PKR with the rate and its date", f"USD 50.00 ≈ PKR {fmt(round(50 * RATES['PKR'] * 100))}" in r and "1 USD = 276.69 PKR" in r and "3 Nov 2026" in r, r)
+r = ask(A_WA, "45,256 pkr in usd"); check("45,256 is read as forty-five thousand", f"PKR 45,256.00 ≈ USD {fmt(round(45256 / RATES['PKR'] * 100))}" in r, r)
+r = ask(A_WA, "convert 100 dollars to euros"); check("words for currencies", "USD 100.00 ≈ EUR 89.33" in r, r)
+r = ask(A_WA, "convert 2.5 lakh pkr to usd"); check("lakh suffix", "PKR 250,000.00 ≈ USD" in r, r)
+r = ask(A_WA, "convert 5 usd to xyz"); check("unknown currency is said, not guessed", "don't have a rate for XYZ" in r, r)
+r = ask(A_WA, "usd to pkr"); check("bare pair converts one unit", "USD 1.00 ≈ PKR 276.69" in r, r)
+r = ask(A_WA, mock("stats", {"period": "this_month", "convert_to": "PKR"})); total = 2300000 + round(5000 / 100 * RATES["PKR"] * 100)
+check("stats combine currencies when asked", f"All in PKR (approx.): total PKR {fmt(total)}" in r and "Rates as of" in r, r)
+r = ask(A_WA, mock("report", {"period": "this_month", "convert_to": "PKR"})); check("report shows converted income, spent and net", "All in PKR (approx.): income PKR 250,000.00" in r and f"spent PKR {fmt(total)}" in r, r)
+r = ask(A_WA, mock("summary", {"convert_to": "USD"})); check("summary converts to USD", "All in USD (approx.): income USD 903" in r, r)
 print("--- sample replies ---"); print(ask(A_WA, "report"))
 
 if os.environ.get("FREEFORM"):  # needs AI_PROVIDER=openai with a real key; costs a few cents. Replies are printed for judging by eye.
-    for q in ("what was the maximum I spent on which item", "where did I spend the most money last month?", "how much did I spend on fuel this month", "whats my average expense", "give me a report for last month", "which merchant did I visit most overall"):
+    for q in ("what was the maximum I spent on which item", "where did I spend the most money last month?", "how much did I spend on fuel this month", "whats my average expense", "give me a report for last month", "which merchant did I visit most overall", "how much is 50 dollars in rupees", "whats 45,256 rupees in dollars", "convert 2,500 aed to pkr", "what is my total spending this month in dollars", "bought groceries for Rs. 45,256 at Al-Fatah yesterday", "paid 1,250.50 for the electricity bill"):
         print(f"\nQ: {q}\n{ask(A_WA, q)}")

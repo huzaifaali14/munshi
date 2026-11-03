@@ -13,7 +13,7 @@ export function shiftDecimal(value: string, zeros: number): string {
 
 const SUFFIX_ZEROS: Record<string, number> = { k: 3, lakh: 5, lac: 5, m: 6 };
 export const AMOUNT = String.raw`(\d[\d,]*(?:\.\d+)?)(?:\s?(k|lakh|lac|m)\b)?`;
-const CURRENCY_WORDS: Record<string, string> = { rs: "PKR", rupees: "PKR", rupee: "PKR", dollars: "USD", dollar: "USD" };
+const CURRENCY_WORDS: Record<string, string> = { rs: "PKR", rupees: "PKR", rupee: "PKR", dollars: "USD", dollar: "USD", euro: "EUR", euros: "EUR", pound: "GBP", pounds: "GBP", dirham: "AED", dirhams: "AED" };
 export const CURRENCY = String.raw`(?:\s*(${Object.keys(CURRENCY_EXPONENTS).join("|")}|rs\.?|rupees?|dollars?)\b\.?)?`;
 
 /** Typed amounts are read with the same separator rules as receipts, so "45,256" is always forty-five thousand. */
@@ -40,7 +40,7 @@ const RECURRENCE: [RegExp, string][] = [
 ];
 
 export const HELP =
-  'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", "report", "biggest expense last month", "top items", or a receipt photo.';
+  'I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", "report", "biggest expense last month", "top items", "convert 50 usd to pkr", or a receipt photo.';
 
 const act = (...actions: IntentAction[]): RouterResult => ({ actions, needs_clarification: false });
 const clarify = (question: string): RouterResult => ({ actions: [{ type: "clarify", payload: { question } }], needs_clarification: true });
@@ -97,6 +97,19 @@ export function routeByRules(input: RouterInput): RouterResult {
     const amount = toMinor(m[1]!, m[2], currency);
     if (amount == null) return clarify("I couldn't read that amount. Try something like: received 250000 from salary.");
     return act({ type: "income.create", payload: { source: m[4]!.trim() || "Income", amount_minor: amount, currency, received_on: null } });
+  }
+
+  // Currency conversion: "convert 50 usd to pkr", "50 dollars in rupees", "usd to pkr". The server reads the amount and applies the rates.
+  const WORD = Object.keys(CURRENCY_WORDS).join("|");
+  const CUR = String.raw`([a-z]{3}|${WORD}|rs\.?)`;
+  if ((m = text.match(new RegExp(String.raw`^(?:convert\s+)?(\d[\d,]*(?:\.\d+)?)(?:\s?(k|thousand|lakh|lac|m|million|crore)\b)?\s*${CUR}\s+(?:to|in|into)\s+${CUR}\s*$`, "i")))) {
+    return act({ type: "query", payload: { operation: "convert", params: { amount: m[2] ? `${m[1]} ${m[2]}` : m[1]!, from: currencyOf(m[3], ""), to: currencyOf(m[4], "") } } });
+  }
+  if ((m = text.match(new RegExp(String.raw`^(convert\s+)?${CUR}\s+(?:to|in|into)\s+${CUR}\s*$`, "i")))) {
+    const from = currencyOf(m[2], "");
+    const to = currencyOf(m[3], "");
+    // Without "convert" or an amount, only recognised currencies count, so ordinary sentences are not mistaken for a conversion.
+    if (m[1] || (from in CURRENCY_EXPONENTS && to in CURRENCY_EXPONENTS)) return act({ type: "query", payload: { operation: "convert", params: { amount: "1", from, to } } });
   }
 
   // Questions about spending. A period phrase ("last month", "this year") is optional and defaults to this month.

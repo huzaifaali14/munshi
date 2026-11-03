@@ -106,6 +106,21 @@ describe("routeByRules", () => {
     assert.equal(amountOf("spent 2.5k on fuel"), 250000);
   });
 
+  it("currency conversions", () => {
+    const q = (text: string) => (only(text) as { type: "query"; payload: { operation: string; params: Record<string, string> } }).payload;
+    assert.deepEqual(q("convert 50 usd to pkr"), { operation: "convert", params: { amount: "50", from: "USD", to: "PKR" } });
+    assert.deepEqual(q("45,256 PKR in usd"), { operation: "convert", params: { amount: "45,256", from: "PKR", to: "USD" } });
+    assert.deepEqual(q("convert 100 dollars to rupees"), { operation: "convert", params: { amount: "100", from: "USD", to: "PKR" } });
+    assert.deepEqual(q("2.5 lakh rs in aed"), { operation: "convert", params: { amount: "2.5 lakh", from: "PKR", to: "AED" } });
+    assert.deepEqual(q("usd to pkr"), { operation: "convert", params: { amount: "1", from: "USD", to: "PKR" } });
+    assert.deepEqual(q("convert eur to bdt"), { operation: "convert", params: { amount: "1", from: "EUR", to: "BDT" } });
+  });
+
+  it("does not mistake ordinary sentences for a conversion", () => {
+    assert.equal(route("cat to dog").needs_clarification, true);
+    assert.equal(route("note to self").actions[0]!.type, "note.create");
+  });
+
   it("asks for the period when the one given is not understood", () => {
     const r = route("report for the monsoon");
     assert.equal(r.needs_clarification, true);

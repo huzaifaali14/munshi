@@ -57,6 +57,9 @@ const envSchema = z.object({
   MAX_MEDIA_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
 
   // Phone numbers: AES-256-GCM key (32 bytes, base64) and HMAC pepper for lookups.
+  /** Exchange rates, USD-based (ExchangeRate-API open endpoint; no key). Cached in memory. */
+  FX_RATES_URL: z.string().url().default("https://open.er-api.com/v6/latest/USD"),
+  FX_CACHE_MINUTES: z.coerce.number().int().positive().default(360),
   /** Default per-IP requests per minute. Only raise it to load-test from one machine. */
   THROTTLE_LIMIT: z.coerce.number().int().positive().default(120),
   /** Enables GET /api/v1/metrics (Bearer). Unset means the endpoint is off. */
