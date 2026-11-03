@@ -57,6 +57,8 @@ export const analyticsParamsSchema = z.object({
   category: z.string().trim().min(1).max(80).optional(),
   merchant: z.string().trim().min(1).max(80).optional(),
   limit: z.coerce.number().int().min(1).max(10).default(5),
+  /** For merchant and item rankings: by money spent (default) or by how many times they appear. */
+  rank: z.enum(["total", "count"]).default("total"),
 });
 export type AnalyticsParams = z.infer<typeof analyticsParamsSchema>;
 

@@ -1,7 +1,7 @@
 """Spending questions over WhatsApp (rule-router commands) against seeded data, with a fake Graph API capturing replies.
 Start the API first (empty database):
   GRAPH_API_BASE=http://localhost:4010 WHATSAPP_ACCESS_TOKEN=test WHATSAPP_PHONE_NUMBER_ID=1 AI_PROVIDER=mock node apps/api/dist/main.js"""
-import json, subprocess, threading, time, urllib.request
+import json, os, subprocess, threading, time, urllib.request
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -79,3 +79,7 @@ r = ask(A_WA, "top expenses last 7 days"); check("top expenses list", r.index("1
 r = ask(B_WA, "biggest expense"); check("each user sees only their own data", "Yacht" in r and "Carrefour" not in r, r)
 r = ask(A_WA, "summary"); check("plain summary unchanged", r.startswith("This month:"), r)
 print("--- sample replies ---"); print(ask(A_WA, "report"))
+
+if os.environ.get("FREEFORM"):  # needs AI_PROVIDER=openai with a real key; costs a few cents. Replies are printed for judging by eye.
+    for q in ("what was the maximum I spent on which item", "where did I spend the most money last month?", "how much did I spend on fuel this month", "whats my average expense", "give me a report for last month", "which merchant did I visit most overall"):
+        print(f"\nQ: {q}\n{ask(A_WA, q)}")

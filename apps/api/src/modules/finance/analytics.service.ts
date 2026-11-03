@@ -46,9 +46,9 @@ export class AnalyticsService {
         case "top_transactions":
           return this.topTransactions(c, filter, p.limit);
         case "top_merchants":
-          return this.topMerchants(c, filter, p.limit);
+          return this.topMerchants(c, filter, p.limit, p.rank);
         case "top_items":
-          return this.topItems(c, filter, p.limit);
+          return this.topItems(c, filter, p.limit, p.rank);
         case "stats":
           return this.stats(c, filter);
         case "summary":
@@ -112,36 +112,36 @@ export class AnalyticsService {
       .join("\n")}`;
   }
 
-  private async topMerchants(c: PoolClient, f: Filter, limit: number): Promise<string> {
+  private async topMerchants(c: PoolClient, f: Filter, limit: number, rank: "total" | "count"): Promise<string> {
     const w = this.where(f);
     const rows = (
       await c.query<{ name: string; total: string; n: string; currency: string }>(
         `SELECT name, total, n, currency FROM (
            SELECT coalesce(max(t.counterparty), '(no name)') AS name, sum(t.amount_minor) AS total, count(*) AS n, t.currency,
-                  row_number() OVER (PARTITION BY t.currency ORDER BY sum(t.amount_minor) DESC) AS rn
+                  row_number() OVER (PARTITION BY t.currency ORDER BY ${rank === "count" ? "count(*) DESC, sum(t.amount_minor)" : "sum(t.amount_minor)"} DESC) AS rn
              FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE ${w.sql}
             GROUP BY t.currency, lower(coalesce(t.counterparty, ''))) x
-          WHERE rn <= $7 ORDER BY currency, total DESC`,
+          WHERE rn <= $7 ORDER BY currency, rn`,
         [...w.params, limit],
       )
     ).rows;
     if (rows.length === 0) return this.nothing(f);
-    return `${this.heading(f, f.type === "income" ? "Top sources" : "Where you spent most")}:\n${rows
+    return `${this.heading(f, f.type === "income" ? "Top sources" : rank === "count" ? "Places you went most often" : "Where you spent most")}:\n${rows
       .map((r, i) => `${i + 1}. ${clip(r.name, 40)} · ${formatMoney(Number(r.total), r.currency)} (${r.n}×)`)
       .join("\n")}`;
   }
 
   /** Line items exist only for receipts that were read from a photo, so the answer says how much of the period they cover. */
-  private async topItems(c: PoolClient, f: Filter, limit: number): Promise<string> {
+  private async topItems(c: PoolClient, f: Filter, limit: number, rank: "total" | "count"): Promise<string> {
     const w = this.where({ ...f, type: "expense" });
     const rows = (
       await c.query<{ name: string; total: string; n: string; currency: string }>(
         `SELECT name, total, n, currency FROM (
            SELECT max(ti.description) AS name, sum(ti.total_minor) AS total, count(*) AS n, t.currency,
-                  row_number() OVER (PARTITION BY t.currency ORDER BY sum(ti.total_minor) DESC) AS rn
+                  row_number() OVER (PARTITION BY t.currency ORDER BY ${rank === "count" ? "count(*) DESC, sum(ti.total_minor)" : "sum(ti.total_minor)"} DESC) AS rn
              FROM transaction_items ti JOIN transactions t ON t.id = ti.transaction_id LEFT JOIN categories c ON c.id = t.category_id
             WHERE ${w.sql} GROUP BY t.currency, lower(ti.description)) x
-          WHERE rn <= $7 ORDER BY currency, total DESC`,
+          WHERE rn <= $7 ORDER BY currency, rn`,
         [...w.params, limit],
       )
     ).rows;

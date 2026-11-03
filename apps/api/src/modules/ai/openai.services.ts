@@ -66,10 +66,10 @@ export function routerMessages(input: RouterInput): ChatMessage[] {
     '- task.create {title, due_expression|null}',
     '- reminder.create {title, date_expression (the user\'s words, e.g. "tomorrow 5pm"; never compute dates yourself), recurrence_rule|null (e.g. FREQ=WEEKLY)}',
     '- query {operation, params}. Operations: summary, category_totals, search {q}, list_transactions, top_transactions (largest single expenses/income), top_merchants (where most was spent), top_items (receipt line items spent most on), stats (count/total/average/largest/smallest), report (full period report).',
-    '  Analytics params (all optional): period (today|yesterday|this_week|last_week|last_7_days|last_30_days|this_month|last_month|this_year|last_year|all_time; default this_month), from/to (YYYY-MM-DD, only when the user gives exact dates), type (expense|income), category, merchant, limit (1-10). "Maximum/biggest/largest I spent" means top_transactions with limit 1. Always set period from the user\'s words; use all_time for "ever" or "so far".',
+    '  Analytics params (all optional): period (today|yesterday|this_week|last_week|last_7_days|last_30_days|this_month|last_month|this_year|last_year|all_time; default this_month), from/to (YYYY-MM-DD, only when the user gives exact dates), type (expense|income), category, merchant, limit (1-10), rank (total|count, for top_merchants/top_items: "most often/visited" means count). "Maximum/biggest/largest I spent" means top_transactions with limit 1. "How much did I spend on <category or merchant>" means stats with category (one of the allowed categories) or merchant (a name), not category_totals. Always set period from the user\'s words; use all_time for "ever" or "so far".',
     '- clarify {question}',
     `Expense category must be one of ${JSON.stringify(input.expenseCategories)} or null; income categories ${JSON.stringify(input.incomeCategories)}.`,
-    "Each action is {\"type\":..., \"payload\":{...}}. One message may produce several actions. If an amount, a reminder time, or the intent is unclear, return a single clarify action with needs_clarification true instead of guessing.",
+    "Every action has exactly two keys, \"type\" and \"payload\" (the object holding all other fields), e.g. {\"type\":\"query\",\"payload\":{\"operation\":\"top_items\",\"params\":{\"period\":\"last_month\"}}}. One message may produce several actions. If an amount, a reminder time, or the intent is unclear, return a single clarify action with needs_clarification true instead of guessing.",
   ].join("\n");
   return [
     { role: "system", content: system },
@@ -132,6 +132,20 @@ export class OpenAiTranscriptionService extends AiTranscriptionService {
 }
 
 /** Explicit commands stay deterministic; only free-form text reaches the model. */
+/**
+ * Models sometimes put an action's fields next to "type" instead of inside "payload". That shape is
+ * unambiguous, so it is wrapped here; the strict action schema still validates everything afterwards.
+ */
+export function normalizeRouterJson(json: unknown): unknown {
+  if (!json || typeof json !== "object" || !Array.isArray((json as { actions?: unknown }).actions)) return json;
+  const actions = (json as { actions: unknown[] }).actions.map((a) => {
+    if (!a || typeof a !== "object" || "payload" in a || typeof (a as { type?: unknown }).type !== "string") return a;
+    const { type, ...rest } = a as Record<string, unknown>;
+    return { type, payload: rest };
+  });
+  return { ...(json as object), actions };
+}
+
 export class OpenAiRouterService extends AiRouterService {
   constructor(private readonly complete: Completer = completeJson) {
     super();
@@ -149,7 +163,7 @@ export class OpenAiRouterService extends AiRouterService {
       if (err instanceof OpenAiBadOutputError) throw new RouterOutputInvalidError(err.message);
       throw err;
     }
-    const parsed = routerResultSchema.safeParse(out.json);
+    const parsed = routerResultSchema.safeParse(normalizeRouterJson(out.json));
     if (!parsed.success) throw new RouterOutputInvalidError(parsed.error.message);
     return { ...parsed.data, costMicros: out.costMicros };
   }

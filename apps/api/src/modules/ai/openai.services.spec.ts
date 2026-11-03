@@ -75,6 +75,15 @@ describe("cost accounting", () => {
 });
 
 describe("OpenAI router tolerance", () => {
+  it("wraps fields that sit next to type instead of inside payload", async () => {
+    const out = await new OpenAiRouterService(completion({ actions: [{ type: "query", operation: "top_items", params: { period: "last_month" } }], needs_clarification: false })).route(routerInput);
+    assert.deepEqual(out.actions[0], { type: "query", payload: { operation: "top_items", params: { period: "last_month" } } });
+  });
+
+  it("does not repair an unknown action type", async () => {
+    await assert.rejects(new OpenAiRouterService(completion({ actions: [{ type: "drop_tables", sql: "x" }] })).route(routerInput), RouterOutputInvalidError);
+  });
+
   it("accepts a model that omits optional fields it means as null", async () => {
     const out = await new OpenAiRouterService(completion({ actions: [{ type: "expense.create", payload: { merchant: "Jalal Sons Bakery", amount_minor: 300000, currency: "PKR" } }] })).route(routerInput);
     const a = out.actions[0]!;
