@@ -8,6 +8,7 @@ import { AccountModule } from "./modules/account/account.module";
 import { AuthModule } from "./modules/auth/auth.module";
 import { SearchModule } from "./modules/search/search.module";
 import { OrganizerModule } from "./modules/organizer/organizer.module";
+import { MetricsModule } from "./modules/metrics/metrics.module";
 import { HealthModule } from "./modules/health/health.module";
 import { DocumentsModule } from "./modules/documents/documents.module";
 import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
@@ -25,6 +26,7 @@ import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
     SearchModule,
     DocumentsModule,
     HealthModule,
+    MetricsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

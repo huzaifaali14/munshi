@@ -1,0 +1,57 @@
+# Prometheus alert rules for Munshi. Scrape /api/v1/metrics with `Authorization: Bearer $METRICS_TOKEN`
+# (see ops/prometheus.example.yml). Thresholds match the stuck windows in docs/operations.md.
+groups:
+  - name: munshi
+    rules:
+      - alert: MunshiDown
+        expr: up{job="munshi"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations: { summary: "Munshi API is not answering scrapes" }
+
+      - alert: InboundMessagesStuck
+        expr: munshi_inbound_stuck > 0
+        for: 5m
+        labels: { severity: page }
+        annotations: { summary: "WhatsApp messages are stuck in received/processing; check Redis, workers and the sweeper" }
+
+      - alert: RemindersOverdue
+        expr: munshi_reminders_overdue > 0
+        for: 5m
+        labels: { severity: page }
+        annotations: { summary: "Active reminders are past due; the reminder scheduler is not running or is failing" }
+
+      - alert: RecurringRulesOverdue
+        expr: munshi_recurring_overdue > 0
+        for: 30m
+        labels: { severity: ticket }
+        annotations: { summary: "Recurring income/expense rules are more than a day overdue" }
+
+      - alert: DocumentAnalysisStuck
+        expr: munshi_documents_analysis_stuck > 0
+        for: 15m
+        labels: { severity: ticket }
+        annotations: { summary: "Documents have waited over 15 minutes for analysis; check the AI provider and usage caps" }
+
+      - alert: WhatsAppSendsFailing
+        expr: munshi_outbound_messages_24h{status="failed"} > 10 and munshi_outbound_messages_24h{status="failed"} > 0.2 * on() sum(munshi_outbound_messages_24h)
+        for: 15m
+        labels: { severity: page }
+        annotations: { summary: "More than 20% of WhatsApp sends failed in the last day; likely an expired token or template problem" }
+
+      - alert: InboundQueueBacklog
+        expr: munshi_queue_jobs{state=~"waiting|delayed"} > 100
+        for: 10m
+        labels: { severity: ticket }
+        annotations: { summary: "Inbound queue backlog above 100 jobs" }
+
+      - alert: ServerErrors
+        expr: sum(rate(munshi_http_requests_total{status="5xx"}[5m])) / sum(rate(munshi_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels: { severity: page }
+        annotations: { summary: "More than 5% of API requests are failing with 5xx" }
+
+      - alert: AiSpendHigh
+        expr: munshi_ai_cost_micros_today > 20 * 1000000
+        labels: { severity: ticket }
+        annotations: { summary: "Model spend today exceeds $20 across all users; review per-user caps" }

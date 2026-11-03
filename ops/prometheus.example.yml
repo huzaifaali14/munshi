@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 30s
+rule_files:
+  - alerts.yml
+scrape_configs:
+  - job_name: munshi
+    metrics_path: /api/v1/metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/munshi_metrics_token
+    static_configs:
+      - targets: ["api:4000"]

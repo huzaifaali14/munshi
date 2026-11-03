@@ -57,6 +57,8 @@ const envSchema = z.object({
   MAX_MEDIA_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
 
   // Phone numbers: AES-256-GCM key (32 bytes, base64) and HMAC pepper for lookups.
+  /** Enables GET /api/v1/metrics (Bearer). Unset means the endpoint is off. */
+  METRICS_TOKEN: z.string().min(16).optional(),
   PHONE_ENCRYPTION_KEY: optional,
   PHONE_HASH_PEPPER: optional,
 });
