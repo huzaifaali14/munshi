@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from "@nestjs/common";
 import type { Pool, PoolClient } from "@munshi/db";
+import { waIdentity } from "../../common/security/wa-identity";
 import { PG_POOL } from "../../common/database/database.module";
 import { WhatsappClient } from "../messaging/whatsapp.client";
 import { nextOccurrence } from "./recurrence";
@@ -90,8 +91,8 @@ export class ReminderScheduler implements OnModuleInit, OnApplicationShutdown {
 
   private async deliver(c: PoolClient, r: Due): Promise<void> {
     const account = (
-      await c.query<{ wa_id: string; last_inbound_at: Date | null }>(
-        "SELECT wa_id, last_inbound_at FROM whatsapp_accounts WHERE user_id = $1 AND status = 'verified'",
+      await c.query<{ phone_e164_enc: Buffer; last_inbound_at: Date | null }>(
+        "SELECT phone_e164_enc, last_inbound_at FROM whatsapp_accounts WHERE user_id = $1 AND status = 'verified'",
         [r.user_id],
       )
     ).rows[0];
@@ -126,10 +127,10 @@ export class ReminderScheduler implements OnModuleInit, OnApplicationShutdown {
       try {
         const res =
           channel === "whatsapp_service"
-            ? await this.whatsapp.sendText({ userId: r.user_id, toWaId: account!.wa_id, body: `Reminder: ${r.title}`, entityType: "reminder", entityId: r.id })
+            ? await this.whatsapp.sendText({ userId: r.user_id, toWaId: waIdentity().decrypt(account!.phone_e164_enc), body: `Reminder: ${r.title}`, entityType: "reminder", entityId: r.id })
             : await this.whatsapp.sendTemplate({
                 userId: r.user_id,
-                toWaId: account!.wa_id,
+                toWaId: waIdentity().decrypt(account!.phone_e164_enc),
                 templateId: template!.id,
                 templateName: template!.name,
                 language: template!.language,

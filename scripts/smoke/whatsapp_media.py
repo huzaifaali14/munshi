@@ -5,6 +5,8 @@ Start the API first:
 Needs WHATSAPP_APP_SECRET=dev-app-secret."""
 import hashlib, hmac, json, subprocess, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
+def link_wa(uid, wa, mode=""):  # fixture: the number is stored encrypted, so it must be written by the app's own code
+    subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa, *([mode] if mode else [])], check=True)
 
 B = "http://localhost:4000/api/v1"
 FROM = "923004445566"
@@ -45,7 +47,7 @@ psql("DELETE FROM users WHERE google_sub='media'")
 psql("INSERT INTO users(google_sub,email,name) VALUES ('media','media@x.com','M')")
 uid = psql("SELECT id FROM users WHERE google_sub='media'")
 psql(f"INSERT INTO categories(user_id,name,kind,created_by) VALUES ('{uid}','Food','expense','system')")
-psql(f"INSERT INTO whatsapp_accounts(user_id,wa_id,phone_hash,phone_e164_enc,status,verified_at,last_inbound_at) VALUES ('{uid}','{FROM}','h2','\\x00','verified',now(),now())")
+link_wa(uid, FROM)
 
 n = [0]
 def send(kind, data, caption=None, filename=None):

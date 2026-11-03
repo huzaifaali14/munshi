@@ -1,6 +1,8 @@
 """Notes, tasks, reminders API plus the reminder scheduler's delivery paths. Takes ~40s (scheduler tick)."""
 import hashlib, json, subprocess, time, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
+def link_wa(uid, wa, mode=""):  # fixture: the number is stored encrypted, so it must be written by the app's own code
+    subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa, *([mode] if mode else [])], check=True)
 
 B = "http://localhost:4000/api/v1"
 def psql(q): return subprocess.run(["docker","compose","exec","-T","postgres","psql","-U","munshi","-d","munshi","-At","-c",q],capture_output=True,text=True).stdout.strip()
@@ -69,9 +71,8 @@ s, _ = req("POST", "/reminders", A, {"title": "x", "scheduled_at": "tomorrow"});
 s, _ = req("POST", "/reminders", A, {"title": "x", "scheduled_at": future(60), "task_id": users["b"][0]}); check("foreign task id -> 422", s==422)
 
 # ---------- scheduler: three delivery paths ----------
-for n, last_inbound in (("a", "now()"), ("c", "now() - interval '3 days'"), ("d", "now() - interval '3 days'")):
-    uid = users[n][0]
-    psql(f"INSERT INTO whatsapp_accounts(user_id,wa_id,phone_hash,phone_e164_enc,status,verified_at,last_inbound_at) VALUES ('{uid}','9230000000{ord(n)}','h{n}','\\x00','verified',now(),{last_inbound})")
+for n, mode in (("a", ""), ("c", "stale"), ("d", "stale")):
+    link_wa(users[n][0], f"9230000000{ord(n)}", mode)
 psql(f"INSERT INTO user_consents(user_id,channel,purpose) VALUES ('{users['d'][0]}','whatsapp','reminder_templates')")
 psql("UPDATE message_templates SET status='approved' WHERE name='munshi_reminder'")
 

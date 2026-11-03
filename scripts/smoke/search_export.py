@@ -1,5 +1,6 @@
 """Cross-data search and CSV export."""
 import hashlib, json, subprocess, urllib.request, urllib.error
+import calendar
 from datetime import date
 
 B = "http://localhost:4000/api/v1"
@@ -53,7 +54,7 @@ check("unknown source type -> 400", req("POST", "/search", A, {"q": "budget", "t
 check("unauthenticated -> 401", req("POST", "/search", "bogus", {"q": "budget"})[0]==401)
 
 # ---------- CSV ----------
-s, raw, h = req("GET", f"/reports/export.csv?from={today[:8]}01&to={today[:8]}31", A, raw=True); csv = raw.decode(); lines = csv.strip().split("\r\n")
+s, raw, h = req("GET", f"/reports/export.csv?from={today[:8]}01&to={today[:8]}{calendar.monthrange(date.today().year, date.today().month)[1]}", A, raw=True); csv = raw.decode(); lines = csv.strip().split("\r\n")
 check("CSV headers and download disposition", s==200 and h["content-type"].startswith("text/csv") and "attachment" in h["content-disposition"] and lines[0]=="date,type,merchant_or_source,category,amount,currency,status,payment_method,source", lines[0])
 check("amounts are exact decimals in the currency's precision", f"{today},expense,Carrefour,Groceries,4250.00,PKR,posted,,manual" in lines)
 check("zero-decimal currency has no fraction; commas are quoted", f'{today},expense,"Ramen, Tokyo",,1500,JPY,posted,,manual' in lines, str([l for l in lines if "Ramen" in l]))

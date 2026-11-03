@@ -3,6 +3,7 @@ import type { Queue } from "bullmq";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { INBOUND_QUEUE, InboundJob } from "../../common/queue/queue.module";
+import { waIdentity } from "../../common/security/wa-identity";
 import { env } from "../../config/env";
 import type { InboundMessage, StatusEvent, WebhookPayload } from "./whatsapp.schemas";
 
@@ -32,9 +33,12 @@ export class IngestionService {
 
   /** Durable first: persist with a unique provider id, then enqueue. A replay never creates a second row. */
   private async ingestMessage(m: InboundMessage, mediaStorageKey: string | null): Promise<void> {
+    // The number is only held in memory here: the database gets a blind index for lookups and an encrypted copy for replies.
+    const identity = waIdentity();
+    const waHash = identity.hash(m.from);
     const account = await this.pool.query<{ user_id: string }>(
-      "SELECT user_id FROM whatsapp_accounts WHERE wa_id = $1 AND status = 'verified'",
-      [m.from],
+      "SELECT user_id FROM whatsapp_accounts WHERE phone_hash = $1 AND status = 'verified'",
+      [waHash],
     );
     const userId = account.rows[0]?.user_id ?? null;
     const media = m.image ?? m.audio ?? m.document;
@@ -42,17 +46,17 @@ export class IngestionService {
 
     const inserted = await this.pool.query<{ id: string }>(
       `INSERT INTO inbound_messages
-         (user_id, provider_message_id, wa_id, message_type, text, media_id, media_storage_key, reply_to_provider_id, received_at, media_filename)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10)
+         (user_id, provider_message_id, wa_hash, message_type, text, media_id, media_storage_key, reply_to_provider_id, received_at, media_filename, wa_enc)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9), $10, $11)
        ON CONFLICT (provider_message_id) DO NOTHING
        RETURNING id`,
-      [userId, m.id, m.from, m.type, text, media?.id ?? null, mediaStorageKey, m.context?.id ?? null, Number(m.timestamp), m.document?.filename?.slice(0, 300) ?? null],
+      [userId, m.id, waHash, m.type, text, media?.id ?? null, mediaStorageKey, m.context?.id ?? null, Number(m.timestamp), m.document?.filename?.slice(0, 300) ?? null, identity.encrypt(m.from)],
     );
 
     let id = inserted.rows[0]?.id;
     if (id) {
       if (userId) {
-        await this.pool.query("UPDATE whatsapp_accounts SET last_inbound_at = now() WHERE wa_id = $1", [m.from]);
+        await this.pool.query("UPDATE whatsapp_accounts SET last_inbound_at = now() WHERE phone_hash = $1", [waHash]);
       }
     } else {
       // Replay. Re-enqueue only if an earlier attempt persisted but never reached the queue.

@@ -1,4 +1,6 @@
 import base64, json, struct, subprocess, time, urllib.request, zlib
+def link_wa(uid, wa, mode=""):  # fixture: the number is stored encrypted, so it must be written by the app's own code
+    subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa, *([mode] if mode else [])], check=True)
 
 B = "http://localhost:4000/api/v1"
 FROM = "923001112233"
@@ -31,7 +33,7 @@ mock = lambda d: "mock:" + json.dumps(d)
 psql("INSERT INTO users(google_sub,email,name) VALUES ('rc-smoke','rc@x.com','RC') ON CONFLICT DO NOTHING")
 uid = psql("SELECT id FROM users WHERE google_sub='rc-smoke'")
 psql(f"INSERT INTO categories(user_id,name,kind,created_by) VALUES ('{uid}','Groceries','expense','system'),('{uid}','Other','expense','system') ON CONFLICT DO NOTHING")
-psql(f"INSERT INTO whatsapp_accounts(user_id,wa_id,phone_hash,phone_e164_enc,status,verified_at) VALUES ('{uid}','{FROM}','h','\\x00','verified',now())")
+link_wa(uid, FROM)
 
 img1 = png((255,0,0)); img2 = png((0,255,0)); img3 = png((0,0,255)); img4 = png((9,9,9)); img5 = png((1,2,3))
 sim("rc.1", mock(good), img1)

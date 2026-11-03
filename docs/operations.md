@@ -47,13 +47,13 @@ Delivery is at-least-once: a crash between sending and committing can produce on
 
 ## Backups and recovery
 
-Not automated by this repository; set these up on the managed database:
+`scripts/ops/backup.sh [dir]` writes a custom-format `pg_dump`, a tarball of `STORAGE_DIR` and a `SHA256SUMS` manifest. Set `BACKUP_PASSPHRASE` to encrypt both files (AES-256). On a managed database use its snapshots plus point-in-time recovery instead of the `pg_dump` step; the file-store step still applies.
 
-- Daily encrypted automated backups plus point-in-time recovery.
-- Restore into a scratch database on a schedule and run `pnpm db:migrate` plus `scripts/smoke/api.py` against it. An untested backup is not a backup.
-- Back up `STORAGE_DIR` (or enable versioning on the bucket) on the same schedule.
+`scripts/ops/restore-drill.sh <dir>` proves a backup is usable. It verifies checksums, restores into a throwaway database, compares row counts for the main tables, the migration count, forced row-level security, the sum of all transaction amounts and the number of stored files against the live system, then drops the scratch database. It never touches the live database. Verified locally for plain and encrypted backups; a wrong passphrase and a tampered dump are both rejected.
 
-After a restore, queued jobs are gone but nothing is lost: pending messages are re-queued by the sweeper and reminders are re-read from Postgres.
+Run the drill on a schedule (weekly is a sensible start) and after any migration that changes data. An untested backup is not a backup.
+
+After a restore, queued jobs are gone but nothing is lost: pending messages are re-queued by the sweeper and reminders are re-read from Postgres. Keep `PHONE_ENCRYPTION_KEY` and `PHONE_HASH_PEPPER` somewhere separate from the backups: without them stored phone numbers cannot be read or looked up.
 
 ## Data retention and deletion
 
@@ -70,6 +70,26 @@ After a restore, queued jobs are gone but nothing is lost: pending messages are 
 | `PHONE_ENCRYPTION_KEY` | Changing it makes stored phone numbers unreadable. Re-encrypt in a migration before swapping. |
 | `PHONE_HASH_PEPPER` | Changing it breaks phone lookup. Recompute hashes in a migration first. |
 
-## Monitoring (to build)
+## Monitoring
 
-Nothing is exported yet. Before launch add: error tracking, structured logs shipped off the host, and alerts on queue age, retry rate, receipts needing correction, extraction latency, WhatsApp delivery failures, and `/api/v1/health/ready`.
+- `GET /api/v1/health` is liveness; `GET /api/v1/health/ready` checks Postgres and Redis and reports `degraded` if either is down.
+- `GET /api/v1/metrics` is Prometheus text, off unless `METRICS_TOKEN` (16+ characters) is set, then `Authorization: Bearer <token>`. Gauges come from Postgres, so every instance reports the same thing: inbound/outbound messages by status (24 h), stuck inbound messages, overdue reminders, overdue recurring rules, documents by analysis status and stuck ones, today's model calls and spend, queue depth, and in-process HTTP request counts and durations.
+- `ops/alerts.yml` holds the alert rules (API down, stuck messages, overdue reminders, WhatsApp send failure rate, 5xx rate, queue backlog, document analysis stuck, daily spend). `ops/prometheus.example.yml` shows the scrape config. The rules file has been checked for YAML syntax only; it has not been loaded into a running Prometheus.
+- Still to do before launch: error tracking, and shipping structured logs off the host.
+
+## Phone numbers at rest
+
+WhatsApp numbers are never stored in plaintext. `whatsapp_accounts` and `inbound_messages` hold an HMAC blind index (`phone_hash` / `wa_hash`, used for lookups and the wrong-code lockout) and an AES-256-GCM copy (`phone_e164_enc` / `wa_enc`, decrypted only to send a reply or reminder). Outbound rows keep only the hash. The data export decrypts the user's own number. A database dump alone therefore reveals no numbers; the key and pepper are needed.
+
+Upgrading a database that still has plaintext values: run migrations through 0014, then `pnpm --filter @munshi/api wa:backfill`, then migration 0015 (it refuses to run while any plaintext remains and then drops the columns).
+
+## Load testing
+
+```bash
+pnpm --filter @munshi/api load:seed 25 /tmp/munshi-load.json      # dev only: users, sessions, linked numbers
+THROTTLE_LIMIT=100000 node apps/api/dist/main.js                  # raise the per-IP limit so one machine can generate load
+node scripts/ops/loadtest.mjs /tmp/munshi-load.json
+```
+
+It runs dashboard reads, then a signed-webhook burst, then replays, and checks that every message was stored once, reached a final status, produced exactly one expense, and that replays created nothing. Results from this repository's runs are in `docs/status.md`.
+

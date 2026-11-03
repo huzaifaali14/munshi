@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from 
 import { DelayedError, Worker } from "bullmq";
 import type IORedis from "ioredis";
 import type { Pool } from "@munshi/db";
+import { waIdentity } from "../../common/security/wa-identity";
 import { env } from "../../config/env";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserLock } from "../../common/database/tx";
@@ -20,7 +21,8 @@ import { WhatsappClient } from "../messaging/whatsapp.client";
 interface InboundRow {
   id: string;
   user_id: string | null;
-  wa_id: string;
+  wa_hash: string;
+  wa_enc: Buffer;
   text: string | null;
   message_type: string;
   media_id: string | null;
@@ -110,7 +112,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
 
   async process(inboundMessageId: string): Promise<void> {
     const { rows } = await this.pool.query<InboundRow>(
-      "SELECT id, user_id, wa_id, text, message_type, media_id, media_storage_key, media_filename, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
+      "SELECT id, user_id, wa_hash, wa_enc, text, message_type, media_id, media_storage_key, media_filename, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
       [inboundMessageId],
     );
     const msg = rows[0];
@@ -132,11 +134,11 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
       await this.finish(msg.id, "done", null);
       return this.reply(null, msg, "Hi! I'm Munshi. Open the dashboard, choose Link WhatsApp, and send me the code you get there.");
     }
-    if (await this.linking.isLockedOut(msg.wa_id)) {
+    if (await this.linking.isLockedOut(msg.wa_hash)) {
       await this.finish(msg.id, "done", "link_locked");
       return this.reply(null, msg, "Too many attempts. Please wait a few minutes and try again.");
     }
-    const userId = await this.linking.completeLink(msg.wa_id, code, msg.id);
+    const userId = await this.linking.completeLink(waIdentity().decrypt(msg.wa_enc), code, msg.id);
     if (!userId) {
       await this.finish(msg.id, "done", "invalid_link_code");
       return this.reply(null, msg, "That code is invalid or has expired. Generate a new one in the dashboard.");
@@ -227,7 +229,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     try {
       await this.whatsapp.sendText({
         userId,
-        toWaId: msg.wa_id,
+        toWaId: waIdentity().decrypt(msg.wa_enc),
         body,
         inReplyTo: msg.id,
         entityType: transactionId ? "transaction" : undefined,

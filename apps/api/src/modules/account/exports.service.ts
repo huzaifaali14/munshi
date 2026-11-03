@@ -2,6 +2,7 @@ import { Inject, Injectable, NotFoundException } from "@nestjs/common";
 import type { ExportJob } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
+import { waIdentity } from "../../common/security/wa-identity";
 import { withUserScope } from "../../common/database/tx";
 import { StorageService } from "../../common/storage/storage.module";
 
@@ -81,7 +82,9 @@ export class ExportsService {
       const profile = (
         await c.query("SELECT id, email, name, timezone, default_currency, locale, created_at FROM users WHERE id = $1", [userId])
       ).rows[0];
-      const whatsapp = (await c.query("SELECT wa_id, status, verified_at, last_inbound_at FROM whatsapp_accounts WHERE user_id = $1", [userId])).rows;
+      const whatsapp = (await c.query<{ phone_e164_enc: Buffer; status: string; verified_at: Date | null; last_inbound_at: Date | null }>("SELECT phone_e164_enc, status, verified_at, last_inbound_at FROM whatsapp_accounts WHERE user_id = $1", [userId])).rows.map(
+        ({ phone_e164_enc, ...rest }) => ({ phone: `+${waIdentity().decrypt(phone_e164_enc)}`, ...rest }),
+      );
       const data: Record<string, unknown> = { exported_at: new Date().toISOString(), profile, whatsapp_accounts: whatsapp };
       for (const t of TABLES) {
         const strip = t.strip.map((col) => ` - '${col}'`).join("");

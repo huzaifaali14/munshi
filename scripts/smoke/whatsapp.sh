@@ -25,13 +25,13 @@ P2=$(payload wamid.B 923001112233 "link $CODE")
 echo "link msg:   $(post "$P2")"; sleep 2
 echo "replay link msg: $(post "$P2")"; sleep 1
 echo "inbound rows for wamid.B: $($PSQL -c "SELECT count(*) FROM inbound_messages WHERE provider_message_id='wamid.B'")"
-echo "account: $($PSQL -c "SELECT status, wa_id, length(phone_e164_enc), phone_e164_enc::text LIKE '%923001112233%' FROM whatsapp_accounts")"
+echo "account: $($PSQL -c "SELECT status, length(phone_e164_enc), phone_e164_enc::text LIKE '%923001112233%' FROM whatsapp_accounts")"
 echo "consent rows: $($PSQL -c "SELECT count(*) FROM user_consents")"
 echo "code reuse (other number): $(post "$(payload wamid.C 923009998877 "$CODE")")"; sleep 2
-echo "other number linked?: $($PSQL -c "SELECT count(*) FROM whatsapp_accounts WHERE wa_id='923009998877'")"
+echo "other number linked?: $($PSQL -c "SELECT count(*) FROM whatsapp_accounts WHERE phone_hash = (SELECT wa_hash FROM inbound_messages WHERE provider_message_id='wamid.C')")"
 echo "linked user msg: $(post "$(payload wamid.D 923001112233 "spent 500 on lunch")")"; sleep 2
 echo "inbound: $($PSQL -c "SELECT provider_message_id||':'||status||':'||coalesce(error,'-')||':'||(user_id IS NOT NULL) FROM inbound_messages ORDER BY received_at, provider_message_id" | tr '\n' ' ')"
-echo "outbound: $($PSQL -c "SELECT status||'/'||coalesce(recipient_wa_id,'') FROM outbound_messages" | tr '\n' ' ')"
+echo "outbound: $($PSQL -c "SELECT status||'/'||(recipient_hash IS NOT NULL) FROM outbound_messages" | tr '\n' ' ')"
 echo "link-code again (already linked): $(curl -s -o /dev/null -w %{http_code} -X POST -H "Origin: http://localhost:3000" -b munshi_session=$TOKEN $B/whatsapp/link-code)"
 echo "status: $(curl -s -b munshi_session=$TOKEN $B/whatsapp/status)"
 # delivery status events: out-of-order must not regress

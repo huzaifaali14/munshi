@@ -94,11 +94,11 @@ export class LinkingService {
   }
 
   /** Too many wrong codes from one sender in a short window: stop accepting guesses. */
-  async isLockedOut(waId: string): Promise<boolean> {
+  async isLockedOut(waHash: string): Promise<boolean> {
     const { rows } = await this.pool.query<{ n: string }>(
       `SELECT count(*) AS n FROM inbound_messages
-        WHERE wa_id = $1 AND error = 'invalid_link_code' AND received_at > now() - interval '10 minutes'`,
-      [waId],
+        WHERE wa_hash = $1 AND error = 'invalid_link_code' AND received_at > now() - interval '10 minutes'`,
+      [waHash],
     );
     return Number(rows[0]!.n) >= MAX_FAILED_ATTEMPTS;
   }
@@ -118,14 +118,14 @@ export class LinkingService {
       if (!row) return null;
 
       const upsert = await c.query(
-        `INSERT INTO whatsapp_accounts (user_id, wa_id, phone_hash, phone_e164_enc, status, verified_at, last_inbound_at)
-         VALUES ($1, $2, $3, $4, 'verified', now(), now())
-         ON CONFLICT (wa_id) DO UPDATE
+        `INSERT INTO whatsapp_accounts (user_id, phone_hash, phone_e164_enc, status, verified_at, last_inbound_at)
+         VALUES ($1, $2, $3, 'verified', now(), now())
+         ON CONFLICT (phone_hash) DO UPDATE
            SET user_id = EXCLUDED.user_id, status = 'verified', verified_at = now(), last_inbound_at = now(),
                phone_e164_enc = EXCLUDED.phone_e164_enc
            WHERE whatsapp_accounts.status <> 'verified' OR whatsapp_accounts.user_id = EXCLUDED.user_id
          RETURNING id`,
-        [row.user_id, waId, hmacHex(e164, pepper), encryptString(e164, key)],
+        [row.user_id, hmacHex(e164, pepper), encryptString(e164, key)],
       );
       if (!upsert.rowCount) return null; // number is verified for a different account
 

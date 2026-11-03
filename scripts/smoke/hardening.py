@@ -20,6 +20,8 @@ def req(method, path, token=None, body=None, headers=None, raw=False):
         data = e.read()
         try: return e.code, json.loads(data)
         except Exception: return e.code, data
+def link_wa(uid, wa, mode=""):  # fixture: the number is stored encrypted, so it must be written by the app's own code
+    subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa, *([mode] if mode else [])], check=True)
 def check(name, cond, extra=""): print(("PASS " if cond else "FAIL ") + name + (f"  {extra}" if extra and not cond else ""))
 def png(rgb):
     def chunk(t, d):
@@ -52,7 +54,7 @@ for n in "ab":
     psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day')")
     psql(f"INSERT INTO categories(user_id,name,kind,created_by) VALUES ('{uid}','Groceries','expense','system'),('{uid}','Other','expense','system')")
 uid, A = tokens["a"]; buid, Bt = tokens["b"]
-psql(f"INSERT INTO whatsapp_accounts(user_id,wa_id,phone_hash,phone_e164_enc,status,verified_at,last_inbound_at) VALUES ('{uid}','923001112233','secrethash','\\x00','verified',now(),now())")
+link_wa(uid, '923001112233')
 
 # ---------- failed message visibility and retry ----------
 today = time.strftime("%Y-%m-%d")

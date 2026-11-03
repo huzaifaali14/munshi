@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
+import { waIdentity } from "../../common/security/wa-identity";
 import { env } from "../../config/env";
 
 export interface SendTextInput {
@@ -68,9 +69,9 @@ export class WhatsappClient {
     entityId?: string,
   ): Promise<string> {
     const { rows } = await this.pool.query<{ id: string }>(
-      `INSERT INTO outbound_messages (user_id, recipient_wa_id, send_mode, template_id, in_reply_to, entity_type, entity_id, status)
+      `INSERT INTO outbound_messages (user_id, recipient_hash, send_mode, template_id, in_reply_to, entity_type, entity_id, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued') RETURNING id`,
-      [userId, toWaId, mode, templateId, inReplyTo, entityType ?? null, entityId ?? null],
+      [userId, waIdentity().hash(toWaId), mode, templateId, inReplyTo, entityType ?? null, entityId ?? null],
     );
     return rows[0]!.id;
   }

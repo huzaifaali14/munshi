@@ -7,6 +7,9 @@
     "dev": "nest start --watch",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "wa:backfill": "tsx src/scripts/backfill-wa-identity.ts",
+    "load:seed": "tsx src/scripts/seed-load.ts",
+    "wa:link": "tsx src/scripts/link-wa.ts",
     "test": "tsx --test \"src/**/*.spec.ts\""
   },
   "dependencies": {

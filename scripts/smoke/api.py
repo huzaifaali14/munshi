@@ -19,6 +19,8 @@ def png(rgb):
 def sim(mid, caption, img):
     r = urllib.request.Request(B + "/webhooks/whatsapp/test", json.dumps({"from":"923001112233","id":mid,"text":caption,"image_base64":base64.b64encode(img).decode()}).encode(), {"content-type":"application/json"})
     urllib.request.urlopen(r)
+def link_wa(uid, wa, mode=""):  # fixture: the number is stored encrypted, so it must be written by the app's own code
+    subprocess.run(["pnpm", "--filter", "@munshi/api", "--silent", "wa:link", uid, wa, *([mode] if mode else [])], check=True)
 def check(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name + (f"  {extra}" if extra and not cond else ""))
 
@@ -30,7 +32,7 @@ for n in ("a","b"):
     psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day')")
     psql(f"INSERT INTO categories(user_id,name,kind,created_by) VALUES ('{uid}','Groceries','expense','system'),('{uid}','Fuel','expense','system'),('{uid}','Other','expense','system'),('{uid}','Salary','income','system')")
 uidA, A = tokens["a"]; uidB, Bt = tokens["b"]
-psql(f"INSERT INTO whatsapp_accounts(user_id,wa_id,phone_hash,phone_e164_enc,status,verified_at) VALUES ('{uidA}','923001112233','h','\\x00','verified',now())")
+link_wa(uidA, '923001112233')
 
 today = time.strftime("%Y-%m-%d")
 good = {"merchant":"Carrefour","transaction_date":today,"currency":"PKR","subtotal_minor":420000,"tax_minor":5000,"discount_minor":0,"total_minor":425000,"payment_method":None,"category":"Groceries",
