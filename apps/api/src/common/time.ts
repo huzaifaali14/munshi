@@ -65,3 +65,9 @@ export function monthBounds(dateIso: string, back = 0): { from: string; to: stri
   const pad = (n: number) => String(n).padStart(2, "0");
   return { from: `${year}-${pad(month)}-01`, to: `${year}-${pad(month)}-${pad(daysInMonth(year, month))}` };
 }
+
+/** `dateIso` (YYYY-MM-DD) moved by `days` calendar days. */
+export function addDaysIso(dateIso: string, days: number): string {
+  const [y, m, d] = dateIso.split("-").map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}

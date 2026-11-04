@@ -81,3 +81,60 @@ export async function transcribeAudio(input: { bytes: Buffer; mime: string; ext:
   if (typeof body.text !== "string") throw new OpenAiBadOutputError("transcription has no text");
   return { text: body.text.trim(), model: env.OPENAI_TRANSCRIBE_MODEL, latencyMs: Date.now() - started };
 }
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** Raw JSON text exactly as the model produced it; the caller validates it. */
+  arguments: string;
+}
+
+export type AgentMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; toolCalls?: ToolCall[] }
+  | { role: "tool"; toolCallId: string; content: string };
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  /** JSON Schema for the arguments. */
+  parameters: Record<string, unknown>;
+}
+
+export interface ChatStep {
+  content: string | null;
+  toolCalls: ToolCall[];
+  model: string;
+  latencyMs: number;
+  costMicros: number;
+}
+
+/** One model turn with function calling. The caller runs the tools and calls again with their results. */
+export async function chatWithTools(messages: AgentMessage[], tools: ToolSpec[]): Promise<ChatStep> {
+  const started = Date.now();
+  let body;
+  try {
+    body = await client().chat.completions.create({
+      model: env.OPENAI_MODEL,
+      temperature: 0,
+      messages: messages.map((m): OpenAI.Chat.ChatCompletionMessageParam => {
+        if (m.role === "tool") return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
+        if (m.role === "assistant") {
+          return {
+            role: "assistant",
+            content: m.content,
+            ...(m.toolCalls?.length ? { tool_calls: m.toolCalls.map((t) => ({ id: t.id, type: "function" as const, function: { name: t.name, arguments: t.arguments } })) } : {}),
+          };
+        }
+        return { role: m.role, content: m.content };
+      }),
+      ...(tools.length ? { tools: tools.map((t) => ({ type: "function" as const, function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+    });
+  } catch (err) {
+    sanitize(err, "OpenAI request");
+  }
+  const message = body.choices[0]?.message;
+  if (!message) throw new OpenAiBadOutputError("empty completion");
+  const toolCalls = (message.tool_calls ?? []).flatMap((t) => (t.type === "function" ? [{ id: t.id, name: t.function.name, arguments: t.function.arguments }] : []));
+  return { content: message.content ?? null, toolCalls, model: body.model ?? env.OPENAI_MODEL, latencyMs: Date.now() - started, costMicros: costOf(body.usage) };
+}

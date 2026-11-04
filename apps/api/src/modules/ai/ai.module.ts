@@ -4,6 +4,7 @@ import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
 import { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError, type DocumentAnalysisResult, type TranscriptionResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { AiUsageService } from "./ai-usage.service";
+import { AiToolChatService, DisabledToolChatService, OpenAiToolChatService } from "./agent-chat";
 import { completeJson } from "./openai.client";
 import { OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService, OpenAiTranscriptionService } from "./openai.services";
 import { routeByRules } from "./rule-router";
@@ -115,6 +116,16 @@ function requireOpenAiKey() {
       },
     },
     {
+      provide: AiToolChatService,
+      useFactory: (): AiToolChatService => {
+        if (env.AI_PROVIDER === "openai") {
+          requireOpenAiKey();
+          return new OpenAiToolChatService();
+        }
+        return new DisabledToolChatService();
+      },
+    },
+    {
       provide: AiExtractionService,
       useFactory: (): AiExtractionService => {
         if (env.AI_PROVIDER === "mock") {
@@ -147,7 +158,7 @@ function requireOpenAiKey() {
       },
     },
   ],
-  exports: [AiExtractionService, AiRouterService, AiDocumentService, AiTranscriptionService, AiUsageService],
+  exports: [AiToolChatService, AiExtractionService, AiRouterService, AiDocumentService, AiTranscriptionService, AiUsageService],
 })
 export class AiModule {}
 

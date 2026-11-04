@@ -19,5 +19,5 @@ export class SearchController {
   }
 }
 
-@Module({ imports: [AuthModule], controllers: [SearchController], providers: [SearchService] })
+@Module({ imports: [AuthModule], controllers: [SearchController], providers: [SearchService], exports: [SearchService] })
 export class SearchModule {}

@@ -61,12 +61,14 @@ Safety nets: a sweeper (every 60 s) re-queues `received` rows older than a minut
 In order:
 1. **Replay**: if this inbound message already produced actions, return the stored reply.
 2. `help` → canned text.
-3. `undo` / `that was 3500` corrections: target is the replied-to message, else the latest recent save (10-minute window); never goes through the router.
-4. **Pending clarification**: if the bot asked a question earlier (`conversation_state`), the reply continues it; "cancel" closes it.
-5. **Router** (`AiRouterService`): `OpenAiRouterService` when `AI_PROVIDER=openai` and the user is under the daily cap (`AiUsageService`), else the deterministic `rule-router.ts` (commands like `note:`, `report`, `biggest expense`, `convert …`). The prompt receives the user's date, time zone, currency and their category names.
-6. Output is normalised (`normalizeRouterJson`), validated against `actions` contracts, amount-guarded, then `run()` executes each action with `perform()`:
-   `expense.create`, `income.create`, `note.create`, `task.create`, `reminder.create`, `document.save`, `query`, `clarify`. Each action is a `message_actions` row, so retries are no-ops.
-7. `query` ops → `AnalyticsService` (fixed parameterised SQL per currency over posted records; model picks only the operation and params) and `FxService` for `convert`.
+3. `undo` / `that was 3500` corrections: target is the replied-to message, else the latest recent save (10-minute window); never goes through a model.
+4. **Pending date clarification** (`pending_actions`): a reply like "tomorrow 5pm" completes the earlier reminder/task; "cancel" closes it.
+5. **Fast path**: `routeByRules` (`ai/rule-router.ts`) handles exact commands (`note: …`, `report`, `biggest expense`, `convert 50 usd to pkr`) deterministically and for free. Messages that look like two requests ("spent 500 on lunch **and remind me** …") skip it.
+6. **Agent** (`agent.service.ts`, when `AI_PROVIDER=openai` and the user is under the daily AI cap): a function-calling loop, max 5 model steps. The model sees the system prompt (date, time zone, currency, the user's categories, rules), the last 6 exchanges from the past 30 minutes (`inbound_messages.reply_text`), and the user's message. Without a configured model, or over the cap, the old router path runs (rules only).
+7. The agent's **read tools** run immediately (`agent-tools.ts`, fixed parameterised SQL scoped to the user): `list_notes`, `list_tasks`, `list_reminders`, `list_transactions`, `list_documents`, `search_everything`, `spending_analytics` (→ `AnalyticsService`), `convert_currency` (→ `FxService`). Its **write tools** (`create_expense|income|note|task|reminder`) only *propose*: they become `IntentAction`s that go through `run()` as before (date resolution/clarification, `message_actions` idempotency, owning service validation). The model never saves anything and its claims of success are not relayed.
+8. Guards: amounts are passed as the user's text and parsed by `parseAmountWithSuffix`, then checked by `guardAmounts` against the digits in the message; a write after any tool that returned stored content (notes, tasks, documents, merchants) in the same message is refused (prompt-injection boundary: stored text can never authorise a change); max 6 writes and 25 rows per read; tool results are clipped.
+
+To add a capability for the assistant: add a spec to `READ_TOOLS`/`WRITE_TOOLS` and a case in `AgentToolsService` (`executeRead` or `toAction`); for a new write also an action type in `contracts/actions.ts` and a case in `OrchestratorService.perform`.
 
 ### 4b. Receipt path: `ReceiptPipeline.process` (`modules/finance`)
 

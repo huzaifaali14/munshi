@@ -5,7 +5,8 @@ import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
 import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
-import { AMOUNT, CURRENCY, currencyOf, toMinor } from "../ai/rule-router";
+import { guardAmounts } from "../ai/amount-guard";
+import { AMOUNT, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
 import { AnalyticsService } from "../finance/analytics.service";
 import { ReportsService } from "../finance/reports.service";
 import { TransactionsService } from "../finance/transactions.service";
@@ -13,6 +14,7 @@ import { NotesService } from "../organizer/notes.service";
 import { RemindersService } from "../organizer/reminders.service";
 import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
+import { AgentFailedError, AgentService } from "./agent.service";
 
 export interface OrchestrationInput {
   inboundMessageId: string;
@@ -75,10 +77,15 @@ interface PendingPayload {
 const HELP_TEXT =
   'I can save notes ("note: ..."), tasks ("task: ..."), reminders ("remind me tomorrow 5pm to call Sam"), expenses ("spent 500 on lunch"), income ("received 250000 from salary"), and answer "summary", "report last month", "biggest expense this year", "top merchants", "top items", "convert 50 usd to pkr", "search <words>" or "recent expenses". Send a receipt photo to log it.';
 const PENDING_TTL_MINUTES = 15;
+const HISTORY_TURNS = 6;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
 const UNDO_WINDOW_MINUTES = 10;
 const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
+
+/** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
+const COMPOUND = /\b(?:and|then|also|plus)\s+(?:then\s+)?(?:remind|note|task|add|tell|show|save|log|list|what|how|convert|set|create)\b/i;
+const looksCompound = (text: string): boolean => COMPOUND.test(text) && !/^(?:note|task|remind(?: me)?)\s*:/i.test(text);
 
 const isDateAction = (a: IntentAction): a is Extract<IntentAction, { type: "task.create" | "reminder.create" }> =>
   a.type === "reminder.create" || (a.type === "task.create" && !!a.payload.due_expression);
@@ -105,6 +112,7 @@ export class OrchestratorService {
     private readonly reminders: RemindersService,
     private readonly reports: ReportsService,
     private readonly analytics: AnalyticsService,
+    private readonly agent: AgentService,
   ) {}
 
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
@@ -133,17 +141,25 @@ export class OrchestratorService {
     }
 
     const categories = (await this.pool.query<{ name: string; kind: string }>("SELECT name, kind FROM categories WHERE user_id = $1 AND archived_at IS NULL", [input.userId])).rows;
+    const routerInput = {
+      text,
+      today: todayInTimeZone(user.timezone),
+      timezone: user.timezone,
+      defaultCurrency: user.default_currency,
+      expenseCategories: categories.filter((c) => c.kind === "expense").map((c) => c.name),
+      incomeCategories: categories.filter((c) => c.kind === "income").map((c) => c.name),
+      aiAllowed: await this.aiUsage.allowed(input.userId),
+    };
+
+    // Exact commands ("note: ...", "report last month") are handled deterministically and for free. Everything else
+    // goes to the tool-calling agent when a model is configured and the user's daily AI budget allows it.
+    const byRules = routeByRules(routerInput);
+    const unrecognised = byRules.actions.length === 1 && byRules.actions[0]!.type === "clarify" && byRules.actions[0]!.payload.question === HELP;
+    if (this.agent.enabled && routerInput.aiAllowed && (unrecognised || looksCompound(text))) return this.runAgent(input, user, routerInput);
+
     let routed;
     try {
-      routed = await this.router.route({
-        text,
-        today: todayInTimeZone(user.timezone),
-        timezone: user.timezone,
-        defaultCurrency: user.default_currency,
-        expenseCategories: categories.filter((c) => c.kind === "expense").map((c) => c.name),
-        incomeCategories: categories.filter((c) => c.kind === "income").map((c) => c.name),
-        aiAllowed: await this.aiUsage.allowed(input.userId),
-      });
+      routed = await this.router.route(routerInput);
       if (routed.costMicros) await this.aiUsage.reserve(input.userId).then(() => this.aiUsage.addCost(input.userId, routed!.costMicros!));
     } catch (err) {
       if (err instanceof RouterOutputInvalidError) {
@@ -158,6 +174,64 @@ export class OrchestratorService {
       return { status: "done", error: "clarification", reply: clarify?.type === "clarify" ? clarify.payload.question : HELP_TEXT };
     }
     return this.run(input, user, routed.actions, 1);
+  }
+
+  // ---------- tool-calling agent ----------
+
+  /**
+   * The model reads through tools and proposes writes. Reads are answered from fixed queries; writes go through the
+   * same validation, date resolution and idempotent execution as every other action, so the model never saves anything itself.
+   */
+  private async runAgent(input: OrchestrationInput, user: UserRow, ri: { today: string; timezone: string; defaultCurrency: string; expenseCategories: string[]; incomeCategories: string[] }): Promise<OrchestrationResult> {
+    await this.aiUsage.reserve(input.userId);
+    let res;
+    try {
+      res = await this.agent.run({
+        ctx: { userId: input.userId, timezone: ri.timezone, today: ri.today, defaultCurrency: ri.defaultCurrency },
+        text: input.text,
+        expenseCategories: ri.expenseCategories,
+        incomeCategories: ri.incomeCategories,
+        history: await this.history(input),
+      });
+    } catch (err) {
+      if (err instanceof AgentFailedError) {
+        this.log.warn(`agent output rejected: ${err.message.slice(0, 200)}`);
+        return { status: "failed", error: "agent_invalid", reply: 'Sorry, I couldn\'t understand that. Try again, or send "help".' };
+      }
+      throw err; // transient provider error: retried by the queue
+    }
+    await this.aiUsage.addCost(input.userId, res.costMicros);
+    this.log.log(`agent: ${res.steps} step(s), ${res.actions.length} write(s), reads=${res.readsUsed}`);
+
+    const guarded = guardAmounts(input.text, { actions: res.actions, needs_clarification: false });
+    if (guarded.needs_clarification) {
+      const q = guarded.actions[0];
+      return { status: "done", error: "clarification", reply: q?.type === "clarify" ? q.payload.question : HELP_TEXT };
+    }
+
+    const blocked = res.blockedWrite ? "I didn't change anything: a change can't be made in the same message that reads your saved items. Send it again on its own." : null;
+    if (res.actions.length === 0) {
+      const reply = [res.clarification ?? res.answer ?? (blocked ? null : HELP_TEXT), blocked].filter(Boolean).join("\n\n");
+      return { status: "done", error: res.clarification ? "clarification" : null, reply: reply.slice(0, MAX_REPLY_CHARS) };
+    }
+
+    const done = await this.run(input, user, res.actions, 1);
+    const extra = [res.readsUsed ? res.answer : null, res.clarification, blocked].filter(Boolean).join("\n");
+    return extra ? { ...done, reply: `${done.reply}\n${extra}`.slice(0, MAX_REPLY_CHARS) } : done;
+  }
+
+  /** The last few exchanges from the past half hour, so the model can resolve "yes", "tomorrow 5pm" or "the second one". */
+  private async history(input: OrchestrationInput): Promise<Array<{ user: string; assistant: string }>> {
+    const rows = (
+      await this.pool.query<{ text: string; reply_text: string }>(
+        `SELECT text, reply_text FROM inbound_messages
+          WHERE user_id = $1 AND text IS NOT NULL AND reply_text IS NOT NULL
+            AND seq < (SELECT seq FROM inbound_messages WHERE id = $2) AND received_at > now() - interval '30 minutes'
+          ORDER BY seq DESC LIMIT $3`,
+        [input.userId, input.inboundMessageId, HISTORY_TURNS],
+      )
+    ).rows;
+    return rows.reverse().map((r) => ({ user: r.text.slice(0, 1000), assistant: r.reply_text.slice(0, 1000) }));
   }
 
   // ---------- undo and correction ----------

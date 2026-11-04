@@ -227,6 +227,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   /** The message is finished first, so a failed reply is recorded on the outbound row instead of re-running the handler. */
   private async reply(userId: string | null, msg: InboundRow, body: string, transactionId?: string): Promise<void> {
     try {
+      await this.pool.query("UPDATE inbound_messages SET reply_text = $2 WHERE id = $1", [msg.id, body.slice(0, 2000)]);
       await this.whatsapp.sendText({
         userId,
         toWaId: waIdentity().decrypt(msg.wa_enc),
