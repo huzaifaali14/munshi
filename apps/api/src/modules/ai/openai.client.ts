@@ -1,3 +1,4 @@
+import OpenAI, { toFile } from "openai";
 import { env } from "../../config/env";
 
 export type ContentPart =
@@ -21,22 +22,40 @@ export interface JsonCompletion {
 /** The provider replied with something that is not JSON: permanent for this input. */
 export class OpenAiBadOutputError extends Error {}
 
-/**
- * Minimal Chat Completions client. Network errors, timeouts, 429 and 5xx throw ordinary errors so the
- * queue retries; other 4xx (bad key, bad request) are thrown too but carry no response body, which may echo input.
- */
-export async function completeJson(messages: ChatMessage[], opts: { fetchImpl?: typeof fetch } = {}): Promise<JsonCompletion> {
+let cached: { key: string; client: OpenAI } | undefined;
+
+function client(): OpenAI {
   if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
+  if (cached?.key !== env.OPENAI_API_KEY) {
+    cached = { key: env.OPENAI_API_KEY, client: new OpenAI({ apiKey: env.OPENAI_API_KEY, baseURL: env.OPENAI_BASE_URL, timeout: env.OPENAI_TIMEOUT_MS, maxRetries: 1 }) };
+  }
+  return cached.client;
+}
+
+/** SDK errors can carry the response body, which may echo user input; only the status is kept. */
+function sanitize(err: unknown, what: string): never {
+  if (err instanceof OpenAI.APIError) throw new Error(`${what} failed with status ${err.status ?? "unknown"}`);
+  throw err;
+}
+
+/**
+ * JSON-mode Chat Completions through the official SDK. Network errors, timeouts, 429 and 5xx throw ordinary errors
+ * so the queue retries; other failures are thrown too but carry no response body.
+ */
+export async function completeJson(messages: ChatMessage[]): Promise<JsonCompletion> {
   const started = Date.now();
-  const res = await (opts.fetchImpl ?? fetch)(`${env.OPENAI_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-    body: JSON.stringify({ model: env.OPENAI_MODEL, temperature: 0, response_format: { type: "json_object" }, messages }),
-    signal: AbortSignal.timeout(env.OPENAI_TIMEOUT_MS),
-  });
-  if (!res.ok) throw new Error(`OpenAI request failed with status ${res.status}`);
-  const body = (await res.json()) as { model?: string; usage?: { prompt_tokens?: number; completion_tokens?: number }; choices?: Array<{ message?: { content?: string | null; refusal?: string | null } }> };
-  const content = body.choices?.[0]?.message?.content;
+  let body;
+  try {
+    body = await client().chat.completions.create({
+      model: env.OPENAI_MODEL,
+      temperature: 0,
+      response_format: { type: "json_object" },
+      messages: messages as OpenAI.Chat.ChatCompletionMessageParam[],
+    });
+  } catch (err) {
+    sanitize(err, "OpenAI request");
+  }
+  const content = body.choices[0]?.message?.content;
   if (!content) throw new OpenAiBadOutputError("empty or refused completion");
   try {
     return { json: JSON.parse(content), model: body.model ?? env.OPENAI_MODEL, latencyMs: Date.now() - started, costMicros: costOf(body.usage) };
@@ -50,21 +69,15 @@ export function costOf(usage: { prompt_tokens?: number; completion_tokens?: numb
 }
 
 /** Audio transcription. Same error policy as completeJson: transient failures throw, bodies are never echoed. */
-export async function transcribeAudio(input: { bytes: Buffer; mime: string; ext: string }, opts: { fetchImpl?: typeof fetch } = {}): Promise<{ text: string; model: string; latencyMs: number }> {
-  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
+export async function transcribeAudio(input: { bytes: Buffer; mime: string; ext: string }): Promise<{ text: string; model: string; latencyMs: number }> {
   const started = Date.now();
-  const form = new FormData();
-  form.set("model", env.OPENAI_TRANSCRIBE_MODEL);
-  form.set("response_format", "json");
-  form.set("file", new Blob([new Uint8Array(input.bytes)], { type: input.mime }), `voice.${input.ext}`);
-  const res = await (opts.fetchImpl ?? fetch)(`${env.OPENAI_BASE_URL}/audio/transcriptions`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
-    body: form,
-    signal: AbortSignal.timeout(env.OPENAI_TIMEOUT_MS * 2),
-  });
-  if (!res.ok) throw new Error(`OpenAI transcription failed with status ${res.status}`);
-  const body = (await res.json()) as { text?: unknown };
+  let body;
+  try {
+    const file = await toFile(input.bytes, `voice.${input.ext}`, { type: input.mime });
+    body = await client().audio.transcriptions.create({ model: env.OPENAI_TRANSCRIBE_MODEL, response_format: "json", file }, { timeout: env.OPENAI_TIMEOUT_MS * 2 });
+  } catch (err) {
+    sanitize(err, "OpenAI transcription");
+  }
   if (typeof body.text !== "string") throw new OpenAiBadOutputError("transcription has no text");
   return { text: body.text.trim(), model: env.OPENAI_TRANSCRIBE_MODEL, latencyMs: Date.now() - started };
 }

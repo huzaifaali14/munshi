@@ -1,0 +1,124 @@
+# Munshi: architecture and developer handoff
+
+Read this first, then [status.md](status.md) (what is verified vs. not), [operations.md](operations.md) (running it) and [meta-setup.md](meta-setup.md) (WhatsApp). The product spec is not in the repo; [plan-updates.md](plan-updates.md) records the amendments made to it.
+
+## 1. What it is
+
+A WhatsApp-first personal organizer. A user links their number to a web account, then sends messages to one WhatsApp number: expenses/income ("spent 450 on lunch"), receipt photos, notes, tasks, reminders, PDFs/photos to save, voice notes, and questions ("biggest expense this month", "convert 50 usd to pkr"). Everything lands in a private dashboard.
+
+## 2. Stack and layout
+
+| Piece | Tech |
+|---|---|
+| `apps/api` | NestJS 11, REST under `/api/v1`, port 4000 |
+| `apps/web` | Next.js 15 dashboard, port 3000 (Google sign-in, cookie session) |
+| `packages/contracts` | Zod schemas shared by API and web: money parsing, receipt/action/analytics schemas. **Run `pnpm build` in it after editing**; the API consumes the built output |
+| `packages/db` | Plain SQL migrations `0001`–`0015` + runner (`pnpm db:migrate`). No ORM; queries are plain SQL |
+| Infra | Postgres 17 (host port 5433) and Redis 7 (6380) via `docker compose` (`pnpm infra:up`) |
+| AI | OpenAI via the official `openai` SDK, wrapped in `modules/ai/openai.client.ts`. `AI_PROVIDER=openai|mock`; mock/rules are not allowed in production |
+| Other | BullMQ on Redis, local file storage (`STORAGE_DIR`), Turborepo + pnpm |
+
+Run locally: `pnpm infra:up && pnpm db:migrate && pnpm dev`, config in `.env` (see `.env.example`; `.env` is gitignored).
+
+## 3. Design rules the code enforces
+
+1. **Money is integer minor units + explicit currency.** Currencies are never added together; reports group per currency. FX is for display only (`convert`).
+2. **The model only proposes.** It has no tools. Its JSON is validated against allowlisted Zod schemas and executed by the owning service. Text extracted from images/documents can only fill fields, never add actions.
+3. **Amounts are never parsed by the model.** Receipts come back as printed text (`"45,256"`) and `parseAmountText` (contracts) converts them. Ambiguous readings go to review. `guardAmounts` rejects model-proposed amounts that don't match digits the user typed.
+4. **Everything is idempotent.** Replayed webhooks, retried jobs and multi-action messages cannot duplicate records (unique provider message id, `message_actions (inbound_message_id, seq)`, `transactions (user_id, dedupe_key)`).
+5. **Tenant isolation twice.** Every query is scoped by `user_id`, and Postgres row-level security enforces it: `withUserScope` (`common/database/tx.ts`) runs `SET LOCAL ROLE munshi_app` + `app.user_id`. Workers use the same role.
+6. **Postgres is the source of truth for time-based work.** Reminders, recurring rules, document analysis and the inbound sweep are DB-driven; losing Redis loses no reminder.
+7. **Phone numbers are never stored in plaintext.** HMAC blind index (`*_hash`) for lookup + AES-GCM (`*_enc`) for sending (`common/security/wa-identity.ts`; keys `PHONE_HASH_PEPPER`, `PHONE_ENCRYPTION_KEY`).
+
+## 4. Life of a WhatsApp message
+
+```
+Meta ──POST /api/v1/webhooks/whatsapp──▶ WebhookController
+        verify X-Hub-Signature-256 (raw body, WHATSAPP_APP_SECRET)
+        parse (whatsapp.schemas.ts) ──▶ IngestionService
+            INSERT inbound_messages ... ON CONFLICT (provider_message_id) DO NOTHING   ← durable first
+            enqueue BullMQ job (idempotent job id) ──▶ return 200 fast
+            (delivery/read status events update outbound_messages instead)
+
+BullMQ worker: InboundProcessor.process(id)
+   skip if already done/needs_review/failed        ← at-least-once safe
+   wait for earlier messages of the same user      ← per-user ordering (seq + mustWait; stale after 5 min)
+   status = processing
+   unlinked number? ─▶ LinkingService: expects a link code from the dashboard, replies, lockout on abuse
+   linked ─▶ withUserLock (advisory lock per user) ─▶ handleLinked by message_type:
+        text   ─▶ OrchestratorService.handle()
+        audio  ─▶ VoiceService (OpenAI transcription, transcript saved first) ─▶ OrchestratorService
+        image  ─▶ caption starts with "save"? DocumentsService.store : ReceiptPipeline.process
+        document (PDF/image) ─▶ DocumentsService.store (sniffed by content, deduped by hash)
+   finish(): inbound_messages.status = done | needs_review | failed (+error)
+   reply():  WhatsappClient.sendText (decrypts wa_enc, records outbound_messages)
+```
+
+Safety nets: a sweeper (every 60 s) re-queues `received` rows older than a minute whose job was lost; failed jobs are visible and retryable (`messages.controller.ts`); media is fetched in the worker (`MediaService`, size/type limits) and stored via `StorageService`.
+
+### 4a. Text path: `OrchestratorService.handle` (`modules/orchestration`)
+
+In order:
+1. **Replay**: if this inbound message already produced actions, return the stored reply.
+2. `help` → canned text.
+3. `undo` / `that was 3500` corrections: target is the replied-to message, else the latest recent save (10-minute window); never goes through the router.
+4. **Pending clarification**: if the bot asked a question earlier (`conversation_state`), the reply continues it; "cancel" closes it.
+5. **Router** (`AiRouterService`): `OpenAiRouterService` when `AI_PROVIDER=openai` and the user is under the daily cap (`AiUsageService`), else the deterministic `rule-router.ts` (commands like `note:`, `report`, `biggest expense`, `convert …`). The prompt receives the user's date, time zone, currency and their category names.
+6. Output is normalised (`normalizeRouterJson`), validated against `actions` contracts, amount-guarded, then `run()` executes each action with `perform()`:
+   `expense.create`, `income.create`, `note.create`, `task.create`, `reminder.create`, `document.save`, `query`, `clarify`. Each action is a `message_actions` row, so retries are no-ops.
+7. `query` ops → `AnalyticsService` (fixed parameterised SQL per currency over posted records; model picks only the operation and params) and `FxService` for `convert`.
+
+### 4b. Receipt path: `ReceiptPipeline.process` (`modules/finance`)
+
+image → `AiExtractionService` (OpenAI vision, prompt v2, printed-text amounts) → `extraction_runs` row (model, prompt version, output) → `evaluateReceipt` in `receipt-policy.ts` (confidence thresholds, reconciliation of items vs. subtotal vs. total, date range, duplicate image/similar transaction) → outcome:
+- `auto`: one `transactions` row (+ `transaction_items`, `receipts`, audit log), confirmation reply.
+- `review`: saved as `pending_review`, user told to confirm in the dashboard.
+- `failed`: stored on the receipt with a reason.
+
+Thresholds are **placeholders** until calibrated on labeled receipts.
+
+### 4c. Outbound and reminders
+
+- `messaging/whatsapp.client.ts` sends text/templates through the Graph API and records `outbound_messages` (status updates arrive via the webhook).
+- `organizer/reminder.scheduler.ts` ticks, claims due rows with `FOR UPDATE SKIP LOCKED`, and chooses a channel: inside the 24 h window free-form text; outside it an approved template (only for users with `reminder_templates` consent); otherwise it surfaces in the dashboard inbox. Delivery is unique per `(reminder_id, fire_at, channel)`. **No message template is approved at Meta yet.**
+
+## 5. Other background workers (all Postgres-driven)
+
+- Document analysis (`documents/document-analysis.service.ts`): 20 s tick, `SKIP LOCKED` + lease, 3 attempts; OCR text/type/title/expiry via OpenAI vision/PDF; user edits win; expiry < 0.7 confidence ignored.
+- Document expiry (`document-expiry.service.ts`): plans reminders 30 and 7 days before, 09:00 local, keyed `doc-expiry:<id>:<date>:<lead>`.
+- Recurring rules (`finance/recurring.service.ts`), inbound sweeper (above), account purge after `ACCOUNT_RETENTION_DAYS` (`account/`).
+
+## 6. Data model highlights
+
+Core tables: `users`, `sessions`, `whatsapp_accounts`, `inbound_messages` (status, seq, encrypted sender), `outbound_messages`, `message_actions`, `conversation_state`, `transactions` (expense/income/refund; `status` posted|pending_review|void, `dedupe_key`), `transaction_items`, `receipts`, `extraction_runs`, `categories`, `budgets`, savings goals, `notes`, `tasks`, `reminders`, `reminder_deliveries`, `message_templates`, `user_consents`, `documents`, `ai_usage`, `audit_logs`. Check `packages/db/migrations` for the truth; migrations are forward-only (0015 dropped plaintext `wa_id` after the `wa:backfill` script).
+
+## 7. HTTP API and dashboard
+
+- Auth: `GET /auth/google` → Google → `/auth/google/callback` → httpOnly session cookie (`munshi_session`). Google sign-in is the only login. `session.guard.ts` protects everything except the webhook/health.
+- Controllers: account/export/delete, transactions (`/expenses`, `/income`), reports (+CSV), organizer (notes/tasks/reminders), documents, search, WhatsApp link + message retry, health (`/health`, `/health/ready`), `/metrics` (Bearer `METRICS_TOKEN`, off if unset).
+- Dashboard pages (`apps/web/app/(app)`): overview, expenses, income, budgets, reports (print-to-PDF statement), notes, tasks, documents, search, settings (WhatsApp linking).
+- Dev only: `POST /webhooks/whatsapp/test` injects a message without a signature (404 in production).
+
+## 8. Configuration (`.env`)
+
+Core: `DATABASE_URL`, `REDIS_URL`, `PORT`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `SESSION_*`. Google: `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI`. WhatsApp: `WHATSAPP_VERIFY_TOKEN/APP_SECRET/ACCESS_TOKEN/PHONE_NUMBER_ID`, `GRAPH_API_VERSION`. Crypto: `PHONE_ENCRYPTION_KEY`, `PHONE_HASH_PEPPER`. AI: `AI_PROVIDER`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_TRANSCRIBE_*`, price and daily cap vars (`DAILY_AI_COST_LIMIT_MICROS`, `DAILY_AI_CALL_LIMIT`). Misc: `STORAGE_DIR`, `MAX_MEDIA_BYTES`, `TRUST_PROXY`, `THROTTLE_LIMIT`, `FX_*`. **API processes read env at start; restart after changes.**
+
+## 9. Testing
+
+- Unit: `pnpm --filter @munshi/api test` and contracts tests (137 at last run).
+- End-to-end smoke scripts in `scripts/smoke` (see its README) against a running stack with a simulated WhatsApp and fake Graph/OpenAI servers. Link a test number with `wa:link`.
+- `receipts_live.py` and `analytics.py` (`FREEFORM=1`) hit the real OpenAI API and cost a few cents.
+- Ops: `scripts/ops/backup.sh`, `restore-drill.sh`, `loadtest.mjs`; alert rules in `ops/alerts.yml`.
+
+## 10. What is and isn't proven
+
+Proven against the real services: WhatsApp text in/out through the Meta test number, OpenAI routing/receipts/transcription paths used in live tests, FX rates. **Not yet proven:** real phone photo/PDF/voice flows after the latest changes, handwritten or photographed receipts, alerts loaded in a real Prometheus, Google login end to end (credentials just added), production deployment.
+
+## 11. Open work for the next developer
+
+1. Deploy: hosting, TLS, secrets manager, managed Postgres/Redis, object storage instead of local `STORAGE_DIR`, CI, log shipping/error tracking.
+2. Meta: business verification, permanent system-user token (tokens in dev are temporary), reminder template approval, webhook on a stable domain (dev uses a throwaway Cloudflare tunnel).
+3. Calibrate receipt thresholds on a labeled set; add prompt-injection tests; confirm OpenAI data terms and model prices.
+4. Server-rendered PDF reports; transfers/accounts (deferred); dark mode; independent security review.
+5. Rotate every secret that was pasted into chat during development (OpenAI key, Meta token and app secret, Google client secret).
+6. Confirm ExchangeRate-API terms (attribution is already printed in answers).
