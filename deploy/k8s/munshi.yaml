@@ -1,0 +1,242 @@
+# Munshi on a single-node k3s cluster. Applied by deploy/k8s/deploy.sh, which replaces __TAG__ and __DOMAIN__.
+# Settings and secrets come from the Secret "munshi-env" (deploy/k8s/secrets.sh), never from this file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: munshi
+---
+# ---------- Postgres ----------
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: munshi }
+spec:
+  selector: { app: postgres }
+  ports: [{ port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: munshi }
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          env:
+            - { name: POSTGRES_USER, value: munshi }
+            - { name: POSTGRES_DB, value: munshi }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: munshi-env, key: POSTGRES_PASSWORD } }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "munshi", "-d", "munshi"] }
+            periodSeconds: 5
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 10Gi } } }
+---
+# ---------- Redis (queue) ----------
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: munshi }
+spec:
+  selector: { app: redis }
+  ports: [{ port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: redis, namespace: munshi }
+spec:
+  serviceName: redis
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7
+          args: ["redis-server", "--appendonly", "yes"]
+          ports: [{ containerPort: 6379 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 5
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 512Mi } }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } }
+---
+# ---------- API (also runs the queue worker and schedulers, so exactly one replica) ----------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: storage, namespace: munshi }
+spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 10Gi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api, namespace: munshi }
+spec:
+  selector: { app: api }
+  ports: [{ port: 4000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api, namespace: munshi }
+spec:
+  replicas: 1
+  # Recreate: never two schedulers/workers at once, and the storage volume is single-attach.
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      securityContext: { fsGroup: 1000 }
+      initContainers:
+        # Pending migrations are applied before the new API version starts.
+        - name: migrate
+          image: munshi-api:__TAG__
+          imagePullPolicy: Never
+          command: ["node", "node_modules/@munshi/db/dist/migrate.js"]
+          envFrom: [{ secretRef: { name: munshi-env } }]
+      containers:
+        - name: api
+          image: munshi-api:__TAG__
+          imagePullPolicy: Never
+          envFrom: [{ secretRef: { name: munshi-env } }]
+          env:
+            - { name: NODE_ENV, value: production }
+            - { name: PORT, value: "4000" }
+            - { name: STORAGE_DIR, value: /data/storage }
+            - { name: TRUST_PROXY, value: "1" }
+          ports: [{ containerPort: 4000 }]
+          volumeMounts: [{ name: storage, mountPath: /data/storage }]
+          readinessProbe:
+            httpGet: { path: /api/v1/health, port: 4000 }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /api/v1/health, port: 4000 }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }
+      volumes:
+        - name: storage
+          persistentVolumeClaim: { claimName: storage }
+---
+# ---------- Dashboard ----------
+apiVersion: v1
+kind: Service
+metadata: { name: web, namespace: munshi }
+spec:
+  selector: { app: web }
+  ports: [{ port: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: munshi }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec:
+      containers:
+        - name: web
+          image: munshi-web:__TAG__
+          imagePullPolicy: Never
+          env:
+            - { name: API_INTERNAL_URL, value: "http://api:4000/api/v1" }
+          ports: [{ containerPort: 3000 }]
+          readinessProbe:
+            tcpSocket: { port: 3000 }
+            periodSeconds: 10
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { memory: 512Mi } }
+---
+# ---------- Routing: https://__DOMAIN__/api/* -> api, everything else -> web ----------
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: { name: redirect-https, namespace: munshi }
+spec:
+  redirectScheme: { scheme: https, permanent: true }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: munshi
+  namespace: munshi
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+spec:
+  rules:
+    - host: __DOMAIN__
+      http:
+        paths:
+          - { path: /api, pathType: Prefix, backend: { service: { name: api, port: { number: 4000 } } } }
+          - { path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 3000 } } } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: munshi-http
+  namespace: munshi
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: munshi-redirect-https@kubernetescrd
+spec:
+  rules:
+    - host: __DOMAIN__
+      http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: web, port: { number: 3000 } } } }
+---
+# ---------- Nightly backup: Postgres dump + stored files to /var/backups/munshi on the node, 14 days ----------
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: backup, namespace: munshi }
+spec:
+  schedule: "15 3 * * *"
+  timeZone: Asia/Karachi
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: postgres:17
+              env:
+                - name: PGPASSWORD
+                  valueFrom: { secretKeyRef: { name: munshi-env, key: POSTGRES_PASSWORD } }
+              command:
+                - bash
+                - -ec
+                - |
+                  umask 077
+                  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+                  pg_dump -h postgres -U munshi -d munshi --format=custom > "/backups/db-$stamp.dump"
+                  pg_restore --list "/backups/db-$stamp.dump" > /dev/null
+                  tar -C /data -czf "/backups/files-$stamp.tar.gz" storage
+                  find /backups -name 'db-*.dump' -mtime +14 -delete
+                  find /backups -name 'files-*.tar.gz' -mtime +14 -delete
+                  echo "backup $stamp done"
+              volumeMounts:
+                - { name: backups, mountPath: /backups }
+                - { name: storage, mountPath: /data/storage, readOnly: true }
+          volumes:
+            - name: backups
+              hostPath: { path: /var/backups/munshi, type: DirectoryOrCreate }
+            - name: storage
+              persistentVolumeClaim: { claimName: storage }

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Creates deploy/.env.production from the template with fresh secrets. Refuses to overwrite an existing file,
+# Creates deploy/.env.production (or the given file) from the template with fresh secrets. Refuses to overwrite an existing file,
 # because regenerating PHONE_ENCRYPTION_KEY would make linked phone numbers unreadable.
-#   ./deploy/init-env.sh munshi.example.com you@example.com
+#   ./deploy/init-env.sh munshi.example.com [acme-email] [output-file]   (the compose/Caddy setup needs the email)
 set -euo pipefail
+out="${3:-$(dirname "$0")/.env.production}"
+out="$(cd "$(dirname "$out")" && pwd)/$(basename "$out")"  # absolute, before the cd below
 cd "$(dirname "$0")"
 
-domain="${1:?usage: init-env.sh <domain> <acme-email>}"
-email="${2:?usage: init-env.sh <domain> <acme-email>}"
-out=.env.production
+domain="${1:?usage: init-env.sh <domain> [acme-email] [output-file]}"
+email="${2:-}"
 [ -e "$out" ] && { echo "$out already exists; edit it instead." >&2; exit 1; }
 
 pg_password="$(openssl rand -hex 24)"
@@ -23,4 +24,4 @@ sed \
   -e "s|^METRICS_TOKEN=.*|METRICS_TOKEN=$(openssl rand -hex 24)|" \
   .env.production.example > "$out"
 
-echo "Wrote deploy/$out. Fill in GOOGLE_*, WHATSAPP_* and OPENAI_API_KEY, then copy the file somewhere safe."
+echo "Wrote $out. Fill in GOOGLE_*, WHATSAPP_* and OPENAI_API_KEY, then copy the file somewhere safe."

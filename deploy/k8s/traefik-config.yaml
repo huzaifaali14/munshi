@@ -1,0 +1,21 @@
+# Adds Let's Encrypt to k3s's bundled Traefik (kube-system), keeping its certificates on a volume so restarts do
+# not re-issue them. externalTrafficPolicy: Local keeps the visitor's real IP, which the API's rate limit uses.
+# Applied by deploy/k8s/deploy.sh, which fills in ACME_EMAIL or drops that line. Remove this object to return Traefik to defaults.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    persistence:
+      enabled: true
+      size: 128Mi
+      path: /data
+    additionalArguments:
+      - "--certificatesresolvers.letsencrypt.acme.email=__ACME_EMAIL__"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/data/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+    service:
+      spec:
+        externalTrafficPolicy: Local

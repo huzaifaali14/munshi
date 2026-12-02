@@ -1,9 +1,10 @@
 name: Deploy
 
-# Deploys to the production server after CI passes on main, or on demand for any branch.
-# Repository secrets: DEPLOY_HOST (server IP or name), DEPLOY_USER (e.g. ubuntu), DEPLOY_SSH_KEY (private key
-# allowed in that user's authorized_keys), DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan -t ed25519 <host>`, so
-# the server's identity is pinned instead of trusted on first use). Optional variable: DEPLOY_PATH.
+# Deploys to the production k3s server (deploy/k8s/deploy.sh) after CI passes on main, or on demand for any branch.
+# The runner builds the x86 images natively and streams them to the server over SSH.
+# Repository secrets: DEPLOY_HOST (server IP), DEPLOY_USER (e.g. ubuntu), DEPLOY_SSH_KEY (private key allowed in that
+# user's authorized_keys), DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan -t ed25519 <host>`, so the server's identity
+# is pinned). Repository variable: DEPLOY_DOMAIN (e.g. munshi.example.com).
 on:
   workflow_run:
     workflows: [CI]
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch to deploy
+        description: Branch or commit to deploy
         default: main
 
 concurrency:
@@ -26,18 +27,19 @@ jobs:
     timeout-minutes: 30
     environment: production
     steps:
-      - name: Deploy over SSH
+      - uses: actions/checkout@v4
+        with:
+          # A CI-triggered run deploys the exact commit CI tested.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.event.workflow_run.head_sha }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Deploy
         env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KEY_CONTENT: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/munshi' }}
-          # A dispatched run deploys the chosen branch; a CI-triggered run deploys the exact commit CI tested.
-          REF: ${{ github.event_name == 'workflow_dispatch' && format('origin/{0}', inputs.ref) || github.event.workflow_run.head_sha }}
+          DEPLOY_SSH: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          DOMAIN: ${{ vars.DEPLOY_DOMAIN }}
         run: |
-          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "invalid ref: $REF"; exit 1; }
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KEY_CONTENT" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes "$TARGET" \
-            "cd '$DEPLOY_PATH' && ./deploy/deploy.sh '$REF'"
+          SSH_KEY=~/.ssh/id_deploy ./deploy/k8s/deploy.sh

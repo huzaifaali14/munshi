@@ -1,5 +1,8 @@
 # Deploying Munshi to an Oracle Cloud free server
 
+> The current production server already runs k3s, so Munshi is deployed there with the Kubernetes setup in
+> [`k8s/`](k8s/README.md). This guide covers the docker compose alternative for a plain server.
+
 Everything runs on one always-on virtual machine with docker compose: Postgres, Redis, the API (with its
 schedulers and queue worker), the dashboard, and Caddy for HTTPS. One domain serves both: `/api/*` goes to the
 API, everything else to the dashboard.
