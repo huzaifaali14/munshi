@@ -70,4 +70,5 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
-export const env: Env = envSchema.parse(process.env);
+// A key left blank in an env file ("WHATSAPP_APP_SECRET=") means not set, not an empty value.
+export const env: Env = envSchema.parse(Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== "")));

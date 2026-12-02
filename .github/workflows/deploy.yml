@@ -1,0 +1,43 @@
+name: Deploy
+
+# Deploys to the production server after CI passes on main, or on demand for any branch.
+# Repository secrets: DEPLOY_HOST (server IP or name), DEPLOY_USER (e.g. ubuntu), DEPLOY_SSH_KEY (private key
+# allowed in that user's authorized_keys), DEPLOY_KNOWN_HOSTS (output of `ssh-keyscan -t ed25519 <host>`, so
+# the server's identity is pinned instead of trusted on first use). Optional variable: DEPLOY_PATH.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch to deploy
+        default: main
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/munshi' }}
+          # A dispatched run deploys the chosen branch; a CI-triggered run deploys the exact commit CI tested.
+          REF: ${{ github.event_name == 'workflow_dispatch' && format('origin/{0}', inputs.ref) || github.event.workflow_run.head_sha }}
+        run: |
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "invalid ref: $REF"; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes "$TARGET" \
+            "cd '$DEPLOY_PATH' && ./deploy/deploy.sh '$REF'"

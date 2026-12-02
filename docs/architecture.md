@@ -120,7 +120,7 @@ Proven against the real services: WhatsApp text in/out through the Meta test num
 
 ## 11. Open work for the next developer
 
-1. Deploy: hosting, TLS, secrets manager, managed Postgres/Redis, object storage instead of local `STORAGE_DIR`, CI, log shipping/error tracking.
+1. Deploy: a single-server setup for an Oracle Cloud free VM is in `deploy/` (compose, Caddy HTTPS, backups/restore, SSH deploy workflow; see `deploy/README.md`). Still open: running it on the real server, off-server backup remote, log shipping/error tracking, and later managed Postgres/Redis and object storage.
 2. Meta: business verification, permanent system-user token (tokens in dev are temporary), reminder template approval, webhook on a stable domain (dev uses a throwaway Cloudflare tunnel).
 3. Calibrate receipt thresholds on a labeled set; add prompt-injection tests; confirm OpenAI data terms and model prices.
 4. Server-rendered PDF reports; transfers/accounts (deferred); dark mode; independent security review.

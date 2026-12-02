@@ -1,0 +1,24 @@
+{
+	# Let's Encrypt contact for expiry notices (optional).
+	email {$ACME_EMAIL}
+}
+
+# One domain: /api/* goes to the API, everything else to the dashboard. Same origin, so the
+# session cookie needs no cross-site settings. Caddy obtains and renews the HTTPS certificate.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy api:4000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
