@@ -26,6 +26,7 @@ class Graph(BaseHTTPRequestHandler):
 
 def call(i, name, args): return {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 SCRIPT = {
+    "its a dcoument": [("save_photo_as_document", {"name": "National Identity Card"})],
     "send me my id card": [("send_document", {"query": "id card"})],
     "show my warranty": [("send_document", {"query": "warranty"})],
     "send my documents": [("send_document", {"query": "documents"})],
@@ -64,7 +65,7 @@ def png(seed):
 seq = [0]
 def send(wa, text, image=None):
     seq[0] += 1; mid = f"sd.{int(time.time())}.{seq[0]}"; t0, u0, f0 = len(texts), len(uploads), len(files)
-    body = {"from": wa, "id": mid, "text": text}
+    body = {"from": wa, "id": mid, **({"text": text} if text else {})}
     if image: body["image_base64"] = base64.b64encode(image).decode()
     urllib.request.urlopen(urllib.request.Request(B + "/webhooks/whatsapp/test", json.dumps(body).encode(), {"content-type": "application/json"}))
     for _ in range(150):
@@ -102,5 +103,20 @@ check("one name match is sent even if other documents could match", len(fl) == 1
 
 r, up, fl = send(B_WA, "send me my id card")
 check("another user's documents are never sent", len(fl) == 0 and len(up) == 0 and "couldn't find" in r, f"{r} {up}")
+
+docs = lambda: psql(f"SELECT string_agg(title, ',' ORDER BY created_at) FROM documents WHERE user_id='{users['b']}'")
+r, _, _ = send(B_WA, "id front document", png(4))
+check("a caption naming a document saves it, not a receipt", docs() == "id front" and "Saved" in r, f"{docs()} {r}")
+r, _, _ = send(B_WA, "", png(5))
+check("an unreadable receipt photo offers saving it as a document", "save as" in r, r)
+r, _, _ = send(B_WA, "its a document")
+check("saying it is a document saves the earlier photo", docs() == "id front,Photo", f"{docs()} {r}")
+r, _, _ = send(B_WA, "lunch", png(6))
+r, _, _ = send(B_WA, "its a dcoument")
+check("a typo goes to the agent, which saves it; a made-up name is dropped", docs() == "id front,Photo,lunch", f"{docs()} {r}")
+r, _, _ = send(B_WA, "save it under documents")
+check("saving the same photo twice is recognised", "already in your documents" in r and docs() == "id front,Photo,lunch", r)
+r, _, _ = send(A_WA, "save it as secret")
+check("a follow-up never takes another user's photo", psql(f"SELECT count(*) FROM documents WHERE user_id='{users['a']}'") == "3", r)
 
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")

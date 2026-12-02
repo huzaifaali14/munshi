@@ -44,10 +44,10 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 const FAILURE_REPLY: Record<string, string> = {
-  missing_total: "I couldn't read the total on that receipt. Please resend a clearer photo, or tell me the amount.",
-  unreadable: "I couldn't read that receipt. Please resend a clearer photo, or tell me the amount.",
+  missing_total: "I couldn't read the total on that receipt. Please resend a clearer photo, or tell me the amount. If it's a document, reply \"save as\" and a name.",
+  unreadable: "I couldn't read that receipt. Please resend a clearer photo, or tell me the amount. If it's a document, reply \"save as\" and a name.",
   unsupported_currency: "I don't support that currency yet. You can add the expense in the dashboard.",
-  invalid_extraction: "I couldn't make sense of that receipt. Please resend a clearer photo.",
+  invalid_extraction: "I couldn't make sense of that receipt. Please resend a clearer photo. If it's a document, reply \"save as\" and a name.",
   ai_not_configured: "Receipt scanning isn't set up yet.",
   ai_limit: "You've reached today's receipt scan limit. You can add this expense in the dashboard.",
 };

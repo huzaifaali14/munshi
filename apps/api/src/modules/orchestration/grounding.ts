@@ -27,6 +27,9 @@ function words(text: string): string[] {
 /** Same word, or one is a longer form of the other ("pick" / "picking"). */
 const sameWord = (a: string, b: string) => a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)));
 
+/** Whether most words of a proposed text come from the user. */
+export const saidByUser = (proposed: string, userTexts: string[]): boolean => textGrounded(proposed, words(userTexts.join("\n")));
+
 function textGrounded(proposed: string, userWords: string[]): boolean {
   const ws = words(proposed);
   if (ws.length === 0) return true;
@@ -67,6 +70,8 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
     }
     case "expense.recategorize":
       return words(action.payload.category).some((w) => userWords.some((u) => sameWord(w, u))) ? null : { kind: "text" };
+    // Keeping the user's own photo changes nothing else; a name they did not use is dropped by the agent, not refused.
+    case "document.save":
     // Sending a saved file goes only to the same user who owns it, so even a request planted in a document cannot leak it.
     case "document.send":
     default:

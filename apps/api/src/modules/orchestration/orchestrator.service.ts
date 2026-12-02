@@ -7,6 +7,8 @@ import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
 import { guardAmounts } from "../ai/amount-guard";
 import { AMOUNT, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
+import { parseSaveFollowUp } from "../documents/document-name";
+import { DocumentsService } from "../documents/documents.service";
 import { AnalyticsService } from "../finance/analytics.service";
 import { ReportsService } from "../finance/reports.service";
 import { TransactionsService } from "../finance/transactions.service";
@@ -130,6 +132,7 @@ export class OrchestratorService {
     private readonly analytics: AnalyticsService,
     private readonly agent: AgentService,
     private readonly agentTools: AgentToolsService,
+    private readonly documents: DocumentsService,
   ) {}
 
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
@@ -145,6 +148,13 @@ export class OrchestratorService {
     if (/^undo$/i.test(text)) return this.record(input, "undo", await this.undo(input));
     const fix = text.match(CORRECTION);
     if (fix) return this.correct(input, fix[1]!, fix[2], fix[3]);
+
+    // A photo sent just before, to be kept as a document. Without such a photo the words are routed like any other message.
+    const keep = parseSaveFollowUp(text);
+    if (keep) {
+      const saved = await this.savePhoto(input, keep.name);
+      if (saved) return this.record(input, "document.save", this.done(saved.text), { type: "document.save", payload: { title: keep.name } });
+    }
 
     const pending = await this.openPending(input.userId);
     if (pending) {
@@ -228,7 +238,8 @@ export class OrchestratorService {
 
     const blocked = res.blockedWrite ? "I left out a change that didn't match what you wrote. If you want it, send it in your own words." : null;
     // A model talked into a change by injected text tends to report it as done; that claim is false once the change was refused.
-    if (res.blockedWrite && res.answer && CLAIMS_CHANGE.test(res.answer)) res = { ...res, answer: null };
+    // Without a read there is nothing to report either, only the model's own explanation of the refusal.
+    if (res.blockedWrite && res.answer && (!res.readsUsed || CLAIMS_CHANGE.test(res.answer))) res = { ...res, answer: null };
     if (res.actions.length === 0) {
       const reply = [res.clarification ?? res.answer ?? (blocked ? null : HELP_TEXT), blocked].filter(Boolean).join("\n\n");
       return { status: "done", error: res.clarification ? "clarification" : null, reply: reply.slice(0, MAX_REPLY_CHARS) };
@@ -582,12 +593,20 @@ export class OrchestratorService {
         return { text: `Sending “${this.clip(found[0]!.title, 60)}”.`, entityType: "document", entityId: found[0]!.id };
       }
       case "document.save":
-        return { text: "Saving documents from WhatsApp isn't available yet. You can upload them in the dashboard soon.", skipped: true };
+        return (await this.savePhoto(input, action.payload.title ?? null)) ?? { text: "I don't see a photo from the last 30 minutes to save. Send it again with a caption like \"save ID card\".", skipped: true };
       case "query":
         return { text: await this.query(userId, action.payload.operation, action.payload.params) };
       case "clarify":
         return { text: action.payload.question, skipped: true };
     }
+  }
+
+  private async savePhoto(input: OrchestrationInput, name: string | null): Promise<{ text: string; entityType: string; entityId: string } | null> {
+    const res = await this.documents.storeRecentPhoto(input.userId, input.inboundMessageId, name, input.replyToProviderId ?? null);
+    if (!res) return null;
+    const title = this.clip(res.document.title, 60);
+    const text = res.created ? `Saved “${title}” to your documents.` : `That photo is already in your documents as “${title}”.`;
+    return { text: res.loggedExpense ? `${text} I had also logged it as an expense; send "undo" to remove that.` : text, entityType: "document", entityId: res.document.id };
   }
 
   // ---------- read-only queries ----------

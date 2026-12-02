@@ -38,6 +38,18 @@ describe("parseSaveCaption", () => {
     assert.deepEqual(parseSaveCaption("document - passport"), { name: "passport" });
   });
 
+  it("recognises captions that name a document", () => {
+    assert.deepEqual(parseSaveCaption("id front document"), { name: "id front" });
+    assert.deepEqual(parseSaveCaption("id front"), { name: "id front" });
+    assert.deepEqual(parseSaveCaption("my passport"), { name: "passport" });
+    assert.deepEqual(parseSaveCaption("this is a document"), { name: null });
+    assert.deepEqual(parseSaveCaption("save it under documents"), { name: null });
+  });
+
+  it("keeps captions about money with the receipt reader", () => {
+    for (const c of ["passport fee 3000", "license renewal", "warranty bill", "paid for id card", "visa payment"]) assert.equal(parseSaveCaption(c), null, c);
+  });
+
   it("leaves ordinary captions to the receipt reader", () => {
     assert.equal(parseSaveCaption("lunch"), null);
     assert.equal(parseSaveCaption("saved 200 on fuel"), null);

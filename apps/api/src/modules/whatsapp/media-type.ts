@@ -1,3 +1,5 @@
+import { documentName } from "../documents/document-name";
+
 export type ImageMime = "image/jpeg" | "image/png" | "image/webp";
 
 /** Detects the real type from file content; the declared MIME type is never trusted. */
@@ -24,8 +26,15 @@ export function sniffAudio(buf: Buffer): AudioKind | null {
 
 const SAVE_CAPTION = /^\s*(?:save|file|vault|doc(?:ument)?)\b[\s:,-]*(.*)$/is;
 
-/** A photo captioned "save ..." belongs in the vault, not the receipt reader. Returns the rest of the caption as its name. */
+const DOCUMENT_WORDS =
+  /\b(?:documents?|docs?|id\s*(?:card|front|back|copy)|(?:front|back)\s+(?:of\s+)?(?:my\s+)?id|national\s+id(?:entity)?|identity\s+card|c?nic|passport|driv(?:ing|er'?s)\s+licen[cs]e|licen[cs]e|visa|certificate|degree|transcript|warranty|insurance\s+card|contract|agreement)\b/i;
+/** Signs that the photo is about money after all ("passport fee 3000"). */
+const MONEY_WORDS = /\d{2,}|\b(?:receipt|bill|invoice|fees?|paid|payment|spent|bought|cost|price|renewal)\b/i;
+
+/** A photo captioned "save ...", or with the name of a document, belongs in the vault, not the receipt reader. */
 export function parseSaveCaption(caption: string | null): { name: string | null } | null {
-  const m = caption?.match(SAVE_CAPTION);
-  return m ? { name: m[1]!.trim() || null } : null;
+  if (!caption) return null;
+  const m = caption.match(SAVE_CAPTION);
+  if (m) return { name: documentName(m[1]!) };
+  return DOCUMENT_WORDS.test(caption) && !MONEY_WORDS.test(caption) ? { name: documentName(caption) } : null;
 }

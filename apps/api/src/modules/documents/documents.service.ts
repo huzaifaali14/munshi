@@ -4,6 +4,7 @@ import type { DocumentRecord } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
+import { documentName } from "./document-name";
 import { DocumentExpiryService } from "./document-expiry.service";
 import { StorageService } from "../../common/storage/storage.module";
 import { env } from "../../config/env";
@@ -104,6 +105,34 @@ export class DocumentsService {
       if ((err as { code?: string }).code === "23505") return this.store(userId, bytes, filename);
       throw err;
     }
+  }
+
+  /**
+   * Keeps a photo the user already sent on WhatsApp: the one they replied to, else their latest from the last 30 minutes.
+   * Without a name, the photo's own caption is used. `loggedExpense` means the receipt reader had saved it as an expense.
+   */
+  async storeRecentPhoto(
+    userId: string,
+    inboundMessageId: string,
+    name: string | null,
+    replyToProviderId: string | null,
+  ): Promise<{ document: DocumentRecord; created: boolean; loggedExpense: boolean } | null> {
+    const photo = (
+      await this.pool.query<{ text: string | null; media_storage_key: string; logged: boolean }>(
+        `SELECT m.text, m.media_storage_key,
+                EXISTS (SELECT 1 FROM transactions t WHERE t.source_message_id = m.id AND t.user_id = $1 AND t.deleted_at IS NULL) AS logged
+           FROM inbound_messages m
+          WHERE m.user_id = $1 AND m.message_type = 'image' AND m.media_storage_key IS NOT NULL
+            AND m.seq < (SELECT seq FROM inbound_messages WHERE id = $2)
+            AND (m.received_at > now() - interval '30 minutes' OR m.provider_message_id = $3)
+          ORDER BY (m.provider_message_id IS NOT DISTINCT FROM $3) DESC, m.seq DESC LIMIT 1`,
+        [userId, inboundMessageId, replyToProviderId],
+      )
+    ).rows[0];
+    if (!photo) return null;
+    const title = cleanFilename(name ?? (photo.text ? documentName(photo.text) : null) ?? "Photo");
+    const stored = await this.store(userId, await this.storage.get(photo.media_storage_key), title);
+    return { ...stored, loggedExpense: photo.logged };
   }
 
   async list(userId: string, q?: string, type?: string, limit = 50): Promise<DocumentRecord[]> {

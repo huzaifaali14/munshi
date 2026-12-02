@@ -140,6 +140,12 @@ export const WRITE_TOOLS: ToolSpec[] = [
     parameters: obj({ query: { type: "string" } }, ["query"]),
   },
   {
+    name: "save_photo_as_document",
+    description:
+      "Keep the photo the user sent most recently in their documents (ID card, passport, certificate...). Use when they say it is a document or ask to save it, for example after it could not be read as a receipt. `name` is their own words for it; leave it out if they gave none. This is not a category.",
+    parameters: obj({ name: { type: "string" } }),
+  },
+  {
     name: "set_receipt_category",
     description: "Change the category of the expense saved from the user's most recent receipt photo. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
     parameters: obj({ category: { type: "string" } }, ["category"]),
@@ -268,6 +274,10 @@ export class AgentToolsService {
         case "send_document": {
           const a = z.object({ query: z.string().trim().min(1).max(200) }).parse(rawArgs);
           return { action: { type: "document.send", payload: { query: a.query } } };
+        }
+        case "save_photo_as_document": {
+          const a = z.object({ name: z.string().trim().max(200).optional() }).parse(rawArgs);
+          return { action: { type: "document.save", payload: { title: a.name || null } } };
         }
         case "set_receipt_category": {
           const a = z.object({ category: z.string().trim().min(1).max(100) }).parse(rawArgs);
@@ -490,7 +500,7 @@ export class AgentToolsService {
                 category: receipt.category,
                 items: items.map((i) => ({ name: clip(i.description, 60), total: formatMoney(Number(i.total_minor), receipt.currency!) })),
               }
-            : {}),
+            : { hint: "If the user says this photo is a document, call save_photo_as_document." }),
         }),
       };
     }
