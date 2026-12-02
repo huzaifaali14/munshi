@@ -186,6 +186,11 @@ describe("AgentToolsService.toAction", () => {
     const p = tools.toAction(ctx, "create_reminder", { title: "Call Sam", when: "tomorrow 5pm", repeat: "FREQ=WEEKLY" });
     assert.ok("action" in p && p.action.type === "reminder.create" && p.action.payload.date_expression === "tomorrow 5pm");
   });
+  it("turns send_document into an action that names no file, only the user's words", () => {
+    const p = tools.toAction(ctx, "send_document", { query: "my ID card" });
+    assert.ok("action" in p && p.action.type === "document.send" && p.action.payload.query === "my ID card");
+    assert.ok("error" in tools.toAction(ctx, "send_document", { query: "" }));
+  });
   it("rejects unknown tools and bad arguments", () => {
     assert.ok("error" in tools.toAction(ctx, "delete_everything", {}));
     assert.ok("error" in tools.toAction(ctx, "create_note", {}));

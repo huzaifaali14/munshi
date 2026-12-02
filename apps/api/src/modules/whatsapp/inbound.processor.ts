@@ -158,7 +158,8 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     if (msg.message_type === "text" && msg.text) {
       const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text, replyToProviderId: msg.reply_to_provider_id });
       await this.finish(msg.id, result.status, result.error);
-      return this.reply(userId, msg, result.reply);
+      await this.reply(userId, msg, result.reply);
+      return this.sendDocuments(userId, msg, result.documentIds);
     }
 
     await this.finish(msg.id, "done", null);
@@ -200,6 +201,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
       await this.finish(msg.id, result.status, result.error);
       const heardAs = text.length > 200 ? `${text.slice(0, 199)}…` : text;
       await this.reply(userId, msg, `🎙 “${heardAs}”\n${result.reply}`);
+      await this.sendDocuments(userId, msg, result.documentIds);
     } catch (err) {
       if (!(err instanceof MediaRejectedError)) throw err;
       await this.finish(msg.id, "failed", err.reason);
@@ -222,6 +224,20 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
 
   private async finish(id: string, status: FinalStatus, error: string | null): Promise<void> {
     await this.pool.query("UPDATE inbound_messages SET status = $2, error = $3, processed_at = now() WHERE id = $1", [id, status, error]);
+  }
+
+  /** Saved documents the user asked for, sent as files after the reply. A file that cannot be sent is reported, not retried. */
+  private async sendDocuments(userId: string, msg: InboundRow, documentIds: string[] | undefined): Promise<void> {
+    for (const documentId of documentIds ?? []) {
+      try {
+        const file = await this.documents.file(userId, documentId);
+        const filename = file.filename ?? (file.mime === "application/pdf" ? "document.pdf" : "document");
+        const sent = await this.whatsapp.sendFile({ userId, toWaId: waIdentity().decrypt(msg.wa_enc), bytes: file.bytes, mime: file.mime, filename, inReplyTo: msg.id, documentId });
+        if (sent.status === "failed") await this.reply(userId, msg, "I couldn't send that file right now. You can download it from your documents in the dashboard.");
+      } catch (err) {
+        this.log.error(`sending document ${documentId} for message ${msg.id} failed: ${(err as Error).message}`);
+      }
+    }
   }
 
   /** The message is finished first, so a failed reply is recorded on the outbound row instead of re-running the handler. */

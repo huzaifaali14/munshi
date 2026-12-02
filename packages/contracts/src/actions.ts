@@ -45,6 +45,11 @@ export const recategorizeDraftSchema = z.object({
   category: z.string().trim().min(1).max(100),
 });
 
+/** Sends one of the user's saved documents back to them on WhatsApp. `query` is their words for it; the server picks the file. */
+export const documentSendDraftSchema = z.object({
+  query: z.string().trim().min(1).max(200),
+});
+
 export const documentDraftSchema = z.object({
   title: z.string().nullable().optional(),
 });
@@ -94,6 +99,7 @@ export const intentActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("reminder.create"), payload: reminderDraftSchema }),
   z.object({ type: z.literal("expense.recategorize"), payload: recategorizeDraftSchema }),
   z.object({ type: z.literal("document.save"), payload: documentDraftSchema }),
+  z.object({ type: z.literal("document.send"), payload: documentSendDraftSchema }),
   z.object({ type: z.literal("query"), payload: queryDraftSchema }),
   z.object({ type: z.literal("clarify"), payload: clarificationDraftSchema }),
 ]);

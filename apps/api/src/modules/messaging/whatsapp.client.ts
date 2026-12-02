@@ -24,6 +24,20 @@ export interface SendTemplateInput {
   entityId?: string;
 }
 
+export interface SendFileInput {
+  userId: string;
+  toWaId: string;
+  bytes: Buffer;
+  mime: string;
+  filename: string;
+  caption?: string;
+  inReplyTo?: string;
+  documentId: string;
+}
+
+/** WhatsApp shows JPEG/PNG up to 5 MB inline as photos; anything else goes as a file attachment. */
+const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
 export type SendStatus = "sent" | "not_sent" | "failed";
 
 export interface SendResult {
@@ -57,6 +71,46 @@ export class WhatsappClient {
         components: [{ type: "body", parameters: input.bodyParams.map((text) => ({ type: "text", text })) }],
       },
     });
+  }
+
+  /**
+   * Sends a stored file: uploaded to WhatsApp's media store first (the file never gets a public URL), then sent as a
+   * photo or a document. Like text replies this is only valid inside the customer service window.
+   */
+  async sendFile(input: SendFileInput): Promise<SendResult> {
+    const id = await this.record(input.userId, input.toWaId, "service", null, input.inReplyTo ?? null, "document", input.documentId);
+    if (!env.WHATSAPP_ACCESS_TOKEN || !env.WHATSAPP_PHONE_NUMBER_ID) return this.dispatch(id, input.toWaId, {});
+
+    const asImage = (input.mime === "image/jpeg" || input.mime === "image/png") && input.bytes.length <= INLINE_IMAGE_MAX_BYTES;
+    const form = new FormData();
+    form.append("messaging_product", "whatsapp");
+    form.append("type", input.mime);
+    form.append("file", new Blob([new Uint8Array(input.bytes)], { type: input.mime }), input.filename);
+    let mediaId: string | undefined;
+    let failure = "upload_error";
+    try {
+      const res = await fetch(`${env.GRAPH_API_BASE}/${env.GRAPH_API_VERSION}/${env.WHATSAPP_PHONE_NUMBER_ID}/media`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}` },
+        body: form,
+        signal: AbortSignal.timeout(30_000),
+      });
+      const json = (await res.json().catch(() => ({}))) as { id?: string; error?: { code?: number } };
+      if (res.ok && json.id) mediaId = json.id;
+      else failure = String(json.error?.code ?? res.status);
+    } catch {
+      // network error or timeout: recorded below
+    }
+    if (!mediaId) {
+      await this.pool.query("UPDATE outbound_messages SET status = 'failed', error_code = $2, attempts = attempts + 1 WHERE id = $1", [id, failure]);
+      return { outboundId: id, status: "failed" };
+    }
+    const caption = input.caption?.slice(0, 1000);
+    return this.dispatch(
+      id,
+      input.toWaId,
+      asImage ? { type: "image", image: { id: mediaId, caption } } : { type: "document", document: { id: mediaId, filename: input.filename, caption } },
+    );
   }
 
   private async record(

@@ -134,6 +134,12 @@ export const WRITE_TOOLS: ToolSpec[] = [
     parameters: obj({ source: { type: "string" }, amount: { type: "string", description: "Exactly as written by the user." }, currency: { type: "string" }, date: { type: "string" } }, ["source", "amount"]),
   },
   {
+    name: "send_document",
+    description:
+      "Send the user one of their saved documents or photos (ID card, passport, warranty, invoice...) as a file in this chat. `query` is the user's own words for it. The server finds the file; if several match it asks the user which one. Use this for \"show/send/give me my X\".",
+    parameters: obj({ query: { type: "string" } }, ["query"]),
+  },
+  {
     name: "set_receipt_category",
     description: "Change the category of the expense saved from the user's most recent receipt photo. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
     parameters: obj({ category: { type: "string" } }, ["category"]),
@@ -175,6 +181,16 @@ function rangeOf(args: { period?: (typeof PERIODS)[number]; from?: string; to?: 
 }
 
 class ToolArgError extends Error {}
+
+const TYPE_WORDS: Array<[RegExp, string]> = [
+  [/\b(?:id|cnic|nic|identity|passport|licen[cs]e|national)\b/, "id"],
+  [/\bwarrant/, "warranty"],
+  [/\b(?:invoice|bill)\b/, "invoice"],
+  [/\b(?:contract|agreement|lease)\b/, "contract"],
+  [/\b(?:medical|prescription|report|lab)\b/, "medical"],
+  [/\btax\b/, "tax"],
+];
+const documentTypeOf = (words: string): string | null => TYPE_WORDS.find(([re]) => re.test(words))?.[1] ?? null;
 
 @Injectable()
 export class AgentToolsService {
@@ -248,6 +264,10 @@ export class AgentToolsService {
         case "create_reminder": {
           const a = z.object({ title: z.string().min(1), when: z.string().min(1), repeat: z.string().optional() }).parse(rawArgs);
           return { action: { type: "reminder.create", payload: { title: a.title, date_expression: a.when, recurrence_rule: a.repeat ?? null } } };
+        }
+        case "send_document": {
+          const a = z.object({ query: z.string().trim().min(1).max(200) }).parse(rawArgs);
+          return { action: { type: "document.send", payload: { query: a.query } } };
         }
         case "set_receipt_category": {
           const a = z.object({ category: z.string().trim().min(1).max(100) }).parse(rawArgs);
@@ -381,6 +401,31 @@ export class AgentToolsService {
       ).rows,
     );
     return this.pack(rows.map((r) => ({ title: clip(r.title ?? r.filename ?? "Untitled", 100), type: r.document_type, expires: r.expiry_date, status: r.status, added: this.local(ctx, r.created_at) })), a.limit);
+  }
+
+  /**
+   * Documents matching the user's words, best first: a title/filename containing the words, then full-text matches
+   * (title, filename, text read from the file), then documents of the type the words name ("ID card" -> id).
+   */
+  async findDocuments(userId: string, query: string): Promise<Array<{ id: string; title: string; named: boolean }>> {
+    // Filler words are dropped; a request with nothing left ("send my documents") matches every document.
+    const words = query.toLowerCase().replace(/\b(?:my|the|a|an|all|of|documents?|docs?|files?|copy|copies|photos?|pictures?|pics?|images?)\b/g, " ").replace(/\s+/g, " ").trim();
+    return withUserScope(this.pool, userId, async (c) =>
+      (
+        await c.query<{ id: string; title: string; named: boolean }>(
+          `SELECT id, coalesce(title, filename, 'Untitled') AS title,
+                  ($2 <> '' AND coalesce(title, '') || ' ' || coalesce(filename, '') ILIKE '%' || $2 || '%') AS named
+             FROM documents
+            WHERE user_id = $1 AND deleted_at IS NULL AND status = 'ready'
+              AND ($2 = '' OR coalesce(title, '') || ' ' || coalesce(filename, '') ILIKE '%' || $2 || '%'
+                   OR search @@ websearch_to_tsquery('english', $2)
+                   OR ($3::text IS NOT NULL AND document_type = $3))
+            ORDER BY named DESC, (search @@ websearch_to_tsquery('english', $2)) DESC, created_at DESC
+            LIMIT 6`,
+          [userId, words, documentTypeOf(words)],
+        )
+      ).rows,
+    );
   }
 
   /** The expense created from the user's latest receipt photo, if that photo arrived recently and saved one. */

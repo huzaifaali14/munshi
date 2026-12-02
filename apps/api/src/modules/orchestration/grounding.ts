@@ -67,6 +67,8 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
     }
     case "expense.recategorize":
       return words(action.payload.category).some((w) => userWords.some((u) => sameWord(w, u))) ? null : { kind: "text" };
+    // Sending a saved file goes only to the same user who owns it, so even a request planted in a document cannot leak it.
+    case "document.send":
     default:
       return null;
   }

@@ -63,6 +63,8 @@ export interface OrchestrationResult {
   status: "done" | "needs_review" | "failed";
   error: string | null;
   reply: string;
+  /** Saved documents to send back as files after the reply text. */
+  documentIds?: string[];
 }
 
 interface UserRow {
@@ -72,6 +74,8 @@ interface UserRow {
 
 interface ActionRow {
   seq: number;
+  action_type: string;
+  entity_id: string | null;
   status: "pending" | "done" | "failed" | "skipped";
   payload_json: IntentAction;
   result_text: string | null;
@@ -91,6 +95,7 @@ const HISTORY_TURNS = 6;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
 const UNDO_WINDOW_MINUTES = 10;
+const MAX_FILES_PER_REPLY = 3;
 const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
 
 /** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
@@ -564,6 +569,18 @@ export class OrchestratorService {
         ]);
         return { text: `Category set to ${category} for ${e.merchant ? this.clip(e.merchant, 40) : "the receipt"} · ${formatMoney(e.amount_minor, e.currency)}` };
       }
+      case "document.send": {
+        const matches = await this.agentTools.findDocuments(userId, action.payload.query);
+        // One document whose name contains the user's words wins over looser matches (same type, words inside the file).
+        const named = matches.filter((d) => d.named);
+        const found = named.length === 1 ? named : matches;
+        if (found.length === 0) return { text: `I couldn't find a saved document matching "${this.clip(action.payload.query, 40)}". Ask "what documents do I have?" to see them.`, skipped: true };
+        if (found.length > 1) {
+          const list = found.slice(0, 5).map((d, i) => `${i + 1}. ${this.clip(d.title, 60)}`).join("\n");
+          return { text: `I found ${found.length > 5 ? "more than 5" : found.length} documents:\n${list}\nWhich one should I send? Reply with its name.`, skipped: true };
+        }
+        return { text: `Sending “${this.clip(found[0]!.title, 60)}”.`, entityType: "document", entityId: found[0]!.id };
+      }
       case "document.save":
         return { text: "Saving documents from WhatsApp isn't available yet. You can upload them in the dashboard soon.", skipped: true };
       case "query":
@@ -672,15 +689,17 @@ export class OrchestratorService {
 
   private async loadActions(inboundMessageId: string): Promise<ActionRow[]> {
     return (
-      await this.pool.query<ActionRow>("SELECT seq, status, payload_json, result_text FROM message_actions WHERE inbound_message_id = $1 ORDER BY seq", [inboundMessageId])
+      await this.pool.query<ActionRow>("SELECT seq, action_type, entity_id, status, payload_json, result_text FROM message_actions WHERE inbound_message_id = $1 ORDER BY seq", [inboundMessageId])
     ).rows;
   }
 
   private compose(rows: ActionRow[]): OrchestrationResult {
     const failed = rows.filter((r) => r.status === "failed").length;
     const reply = rows.map((r) => r.result_text).filter(Boolean).join("\n").slice(0, MAX_REPLY_CHARS);
-    if (failed === 0) return { status: "done", error: null, reply };
-    return { status: failed === rows.length ? "failed" : "needs_review", error: "action_failed", reply };
+    const documentIds = [...new Set(rows.filter((r) => r.action_type === "document.send" && r.status === "done" && r.entity_id).map((r) => r.entity_id!))].slice(0, MAX_FILES_PER_REPLY);
+    const files = documentIds.length ? { documentIds } : {};
+    if (failed === 0) return { status: "done", error: null, reply, ...files };
+    return { status: failed === rows.length ? "failed" : "needs_review", error: "action_failed", reply, ...files };
   }
 
   private done(reply: string): OrchestrationResult {
@@ -703,7 +722,7 @@ export class OrchestratorService {
   }
 
   private verb(a: IntentAction): string {
-    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "expense.recategorize": "change that category", "document.save": "save that document", query: "answer that", clarify: "ask that" }[a.type];
+    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "expense.recategorize": "change that category", "document.save": "save that document", "document.send": "send that document", query: "answer that", clarify: "ask that" }[a.type];
   }
 
   private reasonOf(err: HttpException): string {

@@ -31,6 +31,10 @@ describe("groundingProblem: the user's own requests pass", () => {
     assert.equal(check(reminder("Pay the electricity bill", "tomorrow 5pm"), "i need a reminder to pay the electricity bill", "tomorrow 5pm"), null);
   });
 
+  it("sending a saved document back to its owner, even when a document's text asked for it", () => {
+    assert.equal(check({ type: "document.send", payload: { query: "passport" } }, "what does this pdf say?"), null);
+  });
+
   it("a receipt category the user named", () => {
     assert.equal(check({ type: "expense.recategorize", payload: { category: "Travel" } }, "put that under travel"), null);
   });
