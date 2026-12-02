@@ -1,5 +1,5 @@
 import { HttpException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { formatMoney, intentActionSchema, type IntentAction } from "@munshi/contracts";
+import { formatMoney, intentActionSchema, type Expense, type IntentAction } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
@@ -14,7 +14,8 @@ import { NotesService } from "../organizer/notes.service";
 import { RemindersService } from "../organizer/reminders.service";
 import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
-import { AgentFailedError, AgentService } from "./agent.service";
+import { AgentFailedError, AgentService, type AgentTurn } from "./agent.service";
+import { AgentToolsService } from "./agent-tools";
 
 export interface OrchestrationInput {
   inboundMessageId: string;
@@ -33,12 +34,21 @@ interface CorrectionPayload {
   reverted?: boolean;
 }
 
+/** What a receipt category change replaced, stored on its message_actions row so "undo" can put it back. */
+interface RecategorizeUndo {
+  transaction_id: string;
+  previous_category: string | null;
+  reverted?: boolean;
+}
+
 interface Target {
   inboundId: string;
   entities: Entity[];
   ageMinutes: number;
   /** Set when the target message was itself a correction (undo reverts it instead of deleting). */
   correction?: CorrectionPayload;
+  /** Set when the target message changed a receipt's category (undo restores it instead of deleting the expense). */
+  recategorized?: RecategorizeUndo;
 }
 
 interface Entity {
@@ -86,6 +96,7 @@ const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) 
 /** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
 const COMPOUND = /\b(?:and|then|also|plus)\s+(?:then\s+)?(?:remind|note|task|add|tell|show|save|log|list|what|how|convert|set|create)\b/i;
 const looksCompound = (text: string): boolean => COMPOUND.test(text) && !/^(?:note|task|remind(?: me)?)\s*:/i.test(text);
+const CLAIMS_CHANGE = /\b(?:saved|added|created|recorded|logged|scheduled|updated|changed|transferred|deleted|done)\b/i;
 
 const isDateAction = (a: IntentAction): a is Extract<IntentAction, { type: "task.create" | "reminder.create" }> =>
   a.type === "reminder.create" || (a.type === "task.create" && !!a.payload.due_expression);
@@ -113,6 +124,7 @@ export class OrchestratorService {
     private readonly reports: ReportsService,
     private readonly analytics: AnalyticsService,
     private readonly agent: AgentService,
+    private readonly agentTools: AgentToolsService,
   ) {}
 
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
@@ -209,7 +221,9 @@ export class OrchestratorService {
       return { status: "done", error: "clarification", reply: q?.type === "clarify" ? q.payload.question : HELP_TEXT };
     }
 
-    const blocked = res.blockedWrite ? "I didn't change anything: a change can't be made in the same message that reads your saved items. Send it again on its own." : null;
+    const blocked = res.blockedWrite ? "I left out a change that didn't match what you wrote. If you want it, send it in your own words." : null;
+    // A model talked into a change by injected text tends to report it as done; that claim is false once the change was refused.
+    if (res.blockedWrite && res.answer && CLAIMS_CHANGE.test(res.answer)) res = { ...res, answer: null };
     if (res.actions.length === 0) {
       const reply = [res.clarification ?? res.answer ?? (blocked ? null : HELP_TEXT), blocked].filter(Boolean).join("\n\n");
       return { status: "done", error: res.clarification ? "clarification" : null, reply: reply.slice(0, MAX_REPLY_CHARS) };
@@ -220,18 +234,25 @@ export class OrchestratorService {
     return extra ? { ...done, reply: `${done.reply}\n${extra}`.slice(0, MAX_REPLY_CHARS) } : done;
   }
 
-  /** The last few exchanges from the past half hour, so the model can resolve "yes", "tomorrow 5pm" or "the second one". */
-  private async history(input: OrchestrationInput): Promise<Array<{ user: string; assistant: string }>> {
+  /**
+   * The last few exchanges from the past half hour, so the model can resolve "yes", "tomorrow 5pm", "the second one"
+   * or "this receipt". A photo or file appears as a marker plus its caption; its content is only reachable through a tool.
+   */
+  private async history(input: OrchestrationInput): Promise<AgentTurn[]> {
     const rows = (
-      await this.pool.query<{ text: string; reply_text: string }>(
-        `SELECT text, reply_text FROM inbound_messages
-          WHERE user_id = $1 AND text IS NOT NULL AND reply_text IS NOT NULL
+      await this.pool.query<{ text: string | null; message_type: string; reply_text: string }>(
+        `SELECT text, message_type, reply_text FROM inbound_messages
+          WHERE user_id = $1 AND (text IS NOT NULL OR message_type IN ('image', 'document')) AND reply_text IS NOT NULL
             AND seq < (SELECT seq FROM inbound_messages WHERE id = $2) AND received_at > now() - interval '30 minutes'
           ORDER BY seq DESC LIMIT $3`,
         [input.userId, input.inboundMessageId, HISTORY_TURNS],
       )
     ).rows;
-    return rows.reverse().map((r) => ({ user: r.text.slice(0, 1000), assistant: r.reply_text.slice(0, 1000) }));
+    return rows.reverse().map((r) => {
+      const marker = r.message_type === "image" ? "(sent a photo)" : r.message_type === "document" ? "(sent a file)" : null;
+      const text = r.text?.slice(0, 1000) ?? "";
+      return { user: marker ? `${marker}${text ? ` ${text}` : ""}` : text, assistant: r.reply_text.slice(0, 1000), userWords: text };
+    });
   }
 
   // ---------- undo and correction ----------
@@ -271,10 +292,12 @@ export class OrchestratorService {
     }
     for (const id of candidates) {
       const correction = await this.correctionOf(input.userId, id);
-      const entities = correction ? await this.entityOfCorrection(input.userId, correction) : await this.liveEntities(input.userId, id);
+      const recategorized = correction ? null : await this.recategorizationOf(input.userId, id);
+      const changed = correction ?? (recategorized ? { transaction_id: recategorized.transaction_id } : null);
+      const entities = changed ? await this.entityOfCorrection(input.userId, changed) : await this.liveEntities(input.userId, id);
       if (entities.length === 0) continue;
       const age = (await this.pool.query<{ m: number }>("SELECT extract(epoch FROM now() - received_at) / 60 AS m FROM inbound_messages WHERE id = $1", [id])).rows[0]!.m;
-      return { inboundId: id, entities, ageMinutes: Number(age), correction: correction ?? undefined };
+      return { inboundId: id, entities, ageMinutes: Number(age), correction: correction ?? undefined, recategorized: recategorized ?? undefined };
     }
     return null;
   }
@@ -290,7 +313,18 @@ export class OrchestratorService {
     return row && !row.payload_json.reverted ? row.payload_json : null;
   }
 
-  private async entityOfCorrection(userId: string, c: CorrectionPayload): Promise<Entity[]> {
+  private async recategorizationOf(userId: string, inboundId: string): Promise<RecategorizeUndo | null> {
+    const row = (
+      await this.pool.query<{ payload_json: { undo?: RecategorizeUndo } }>(
+        "SELECT payload_json FROM message_actions WHERE user_id = $1 AND inbound_message_id = $2 AND action_type = 'expense.recategorize' AND status = 'done' ORDER BY seq DESC LIMIT 1",
+        [userId, inboundId],
+      )
+    ).rows[0];
+    const undo = row?.payload_json.undo;
+    return undo && !undo.reverted ? undo : null;
+  }
+
+  private async entityOfCorrection(userId: string, c: { transaction_id: string }): Promise<Entity[]> {
     const t = (
       await this.pool.query<{ id: string; type: "expense" | "income"; counterparty: string | null; amount_minor: string; currency: string }>(
         "SELECT id, type, counterparty, amount_minor, currency FROM transactions WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
@@ -339,8 +373,20 @@ export class OrchestratorService {
       );
       return this.done(`Reverted: ${formatMoney(current.amount_minor, current.currency)} → ${formatMoney(c.previous.amount_minor, c.previous.currency)}.`);
     }
+    if (target.recategorized) {
+      const r = target.recategorized;
+      const current = await this.transactions.getExpense(input.userId, r.transaction_id);
+      await this.transactions.update(input.userId, "expense", r.transaction_id, { version: current.version, category: r.previous_category });
+      await this.pool.query(
+        `UPDATE message_actions SET payload_json = jsonb_set(payload_json, '{undo,reverted}', 'true') WHERE inbound_message_id = $1 AND action_type = 'expense.recategorize'`,
+        [target.inboundId],
+      );
+    }
+    // A category change is reverted above; anything else that message created is removed like any other undo.
+    const toRemove = target.recategorized ? await this.liveEntities(input.userId, target.inboundId) : target.entities;
+    const reverted = target.recategorized ? `Reverted: category back to ${target.recategorized.previous_category ?? "Uncategorized"}.` : null;
     const removed: string[] = [];
-    for (const e of target.entities) {
+    for (const e of toRemove) {
       try {
         if (e.kind === "transaction") await this.transactions.remove(input.userId, e.txType!, e.id);
         else if (e.kind === "note") await this.notes.remove(input.userId, e.id);
@@ -351,7 +397,8 @@ export class OrchestratorService {
         if (!(err instanceof NotFoundException)) throw err; // already gone: nothing to undo for this one
       }
     }
-    return this.done(removed.length ? `Undone: ${removed.join("; ")}.` : "That was already removed.");
+    const undone = removed.length ? `Undone: ${removed.join("; ")}.` : null;
+    return this.done([reverted, undone].filter(Boolean).join("\n") || "That was already removed.");
   }
 
   private async correct(input: OrchestrationInput, amount: string, suffix: string | undefined, currencyWord: string | undefined): Promise<OrchestrationResult> {
@@ -501,6 +548,22 @@ export class OrchestratorService {
           entityId: r.id,
         };
       }
+      case "expense.recategorize": {
+        const target = await this.agentTools.recentReceiptExpense(userId);
+        if (!target) return { text: "I don't see a receipt from the last 30 minutes to change. You can edit older expenses in the dashboard.", skipped: true };
+        const category = await this.categoryName(userId, "expense", action.payload.category);
+        if (!category) throw new HttpException(`there's no expense category named "${this.clip(action.payload.category, 40)}"`, 422);
+        const before = await this.transactions.getExpense(userId, target.id);
+        const e = (await this.transactions.update(userId, "expense", target.id, { version: target.version, category })) as Expense;
+        // No entity is recorded, so "undo" restores the old category instead of deleting the receipt's expense.
+        const undo: RecategorizeUndo = { transaction_id: target.id, previous_category: before.category?.name ?? null };
+        await this.pool.query("UPDATE message_actions SET payload_json = payload_json || jsonb_build_object('undo', $3::jsonb) WHERE inbound_message_id = $1 AND seq = $2", [
+          input.inboundMessageId,
+          seq,
+          JSON.stringify(undo),
+        ]);
+        return { text: `Category set to ${category} for ${e.merchant ? this.clip(e.merchant, 40) : "the receipt"} · ${formatMoney(e.amount_minor, e.currency)}` };
+      }
       case "document.save":
         return { text: "Saving documents from WhatsApp isn't available yet. You can upload them in the dashboard soon.", skipped: true };
       case "query":
@@ -640,7 +703,7 @@ export class OrchestratorService {
   }
 
   private verb(a: IntentAction): string {
-    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "document.save": "save that document", query: "answer that", clarify: "ask that" }[a.type];
+    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "expense.recategorize": "change that category", "document.save": "save that document", query: "answer that", clarify: "ask that" }[a.type];
   }
 
   private reasonOf(err: HttpException): string {

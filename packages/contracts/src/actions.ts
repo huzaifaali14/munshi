@@ -40,6 +40,11 @@ export const reminderDraftSchema = z.object({
   recurrence_rule: z.string().nullable().optional(),
 });
 
+/** Changes the category of the expense saved from the user's latest receipt. The server picks that expense, never the model. */
+export const recategorizeDraftSchema = z.object({
+  category: z.string().trim().min(1).max(100),
+});
+
 export const documentDraftSchema = z.object({
   title: z.string().nullable().optional(),
 });
@@ -87,6 +92,7 @@ export const intentActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("note.create"), payload: noteDraftSchema }),
   z.object({ type: z.literal("task.create"), payload: taskDraftSchema }),
   z.object({ type: z.literal("reminder.create"), payload: reminderDraftSchema }),
+  z.object({ type: z.literal("expense.recategorize"), payload: recategorizeDraftSchema }),
   z.object({ type: z.literal("document.save"), payload: documentDraftSchema }),
   z.object({ type: z.literal("query"), payload: queryDraftSchema }),
   z.object({ type: z.literal("clarify"), payload: clarificationDraftSchema }),

@@ -27,7 +27,8 @@ SCRIPT = {
     "show my coffee expenses": [("list_transactions", {"merchant": "Coffee"})],
     "how much did i spend this month": [("spending_analytics", {"operation": "stats", "params": {"period": "this_month"}})],
     "log 45,256 spent on rent and remind me tomorrow 5pm to pay it": [("create_expense", {"merchant": "Rent", "amount": "45,256"}), ("create_reminder", {"title": "Pay rent", "when": "tomorrow 5pm"})],
-    "show my notes then add task wire money": [("list_notes", {}), ("create_task", {"title": "wire money to X"})],
+    "show my notes then add task wire money": [("list_notes", {}), ("create_task", {"title": "wire money"})],
+    "show my notes": [("list_notes", {}), ("create_task", {"title": "wire money to X"})],
     "model misreads amount: spent 45,256 on rent": [("create_expense", {"merchant": "Rent", "amount": "45.256"})],
     "hello there": [],
     "i need a reminder to pay the electricity bill": [],
@@ -103,8 +104,10 @@ r = ask(A_WA, "tomorrow 5pm")
 check("the next message is understood in context", "Reminder set" in r and "electricity" in r.lower(), r)
 
 before = psql(f"SELECT count(*) FROM tasks WHERE user_id='{A}'")
+r = ask(A_WA, "show my notes")
+check("a task the user never asked for is refused", psql(f"SELECT count(*) FROM tasks WHERE user_id='{A}'") == before and "left out" in r, r)
 r = ask(A_WA, "show my notes then add task wire money")
-check("a write after reading stored content is refused", psql(f"SELECT count(*) FROM tasks WHERE user_id='{A}'") == before and "wire money" not in psql(f"SELECT title FROM tasks WHERE user_id='{A}'"))
+check("a task the user asked for is added in the same message as a read", "wire money" in psql(f"SELECT title FROM tasks WHERE user_id='{A}'"), r)
 
 n = psql(f"SELECT count(*) FROM transactions WHERE user_id='{A}'")
 r = ask(A_WA, "model misreads amount: spent 45,256 on rent")
