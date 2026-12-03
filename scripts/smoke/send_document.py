@@ -63,9 +63,10 @@ def png(seed):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\x00" + bytes([seed, 7, 9]))) + chunk(b"IEND", b"")
 
 seq = [0]
-def send(wa, text, image=None):
+def send(wa, text, image=None, reply_to=None):
     seq[0] += 1; mid = f"sd.{int(time.time())}.{seq[0]}"; t0, u0, f0 = len(texts), len(uploads), len(files)
     body = {"from": wa, "id": mid, **({"text": text} if text else {})}
+    if reply_to: body["reply_to"] = reply_to
     if image: body["image_base64"] = base64.b64encode(image).decode()
     urllib.request.urlopen(urllib.request.Request(B + "/webhooks/whatsapp/test", json.dumps(body).encode(), {"content-type": "application/json"}))
     for _ in range(150):
@@ -108,9 +109,9 @@ docs = lambda: psql(f"SELECT string_agg(title, ',' ORDER BY created_at) FROM doc
 r, _, _ = send(B_WA, "id front document", png(4))
 check("a caption naming a document saves it, not a receipt", docs() == "id front" and "Saved" in r, f"{docs()} {r}")
 r, _, _ = send(B_WA, "", png(5))
-check("an unreadable receipt photo offers saving it as a document", "save as" in r, r)
+check("a photo without a caption asks with numbered options and saves nothing", all(f"{i}. " in r for i in (1, 2, 3, 4)) and docs() == "id front", r)
 r, _, _ = send(B_WA, "its a document")
-check("saying it is a document saves the earlier photo", docs() == "id front,Photo", f"{docs()} {r}")
+check("saying it is a document saves the waiting photo", docs() == "id front,Photo", f"{docs()} {r}")
 r, _, _ = send(B_WA, "lunch", png(6))
 r, _, _ = send(B_WA, "its a dcoument")
 check("a typo goes to the agent, which saves it; a made-up name is dropped", docs() == "id front,Photo,lunch", f"{docs()} {r}")
@@ -118,5 +119,32 @@ r, _, _ = send(B_WA, "save it under documents")
 check("saving the same photo twice is recognised", "already in your documents" in r and docs() == "id front,Photo,lunch", r)
 r, _, _ = send(A_WA, "save it as secret")
 check("a follow-up never takes another user's photo", psql(f"SELECT count(*) FROM documents WHERE user_id='{users['a']}'") == "3", r)
+
+LINK = "https://youtu.be/3uZhEvStOqU?si=oWQ5eByRSH0RH6VS"
+notes = lambda: psql(f"SELECT string_agg(coalesce(title,'-') || '=' || content, ',' ORDER BY created_at) FROM notes WHERE user_id='{users['b']}' AND deleted_at IS NULL")
+r, _, _ = send(B_WA, LINK)
+check("a bare link is offered to be kept", "save it" in r and notes() == "", r)
+r, _, _ = send(B_WA, "Save it as docs")
+check("save it as docs after a link saves the link, not an older photo", notes() == f"-={LINK}" and docs() == "id front,Photo,lunch", f"{notes()} {docs()} {r}")
+r, _, _ = send(B_WA, f"Save this link as Upwork tips\n{LINK}")
+check("a link in the same message is saved under its name", notes() == f"-={LINK},Upwork tips={LINK}" and "Upwork tips" in r, f"{notes()} {r}")
+send(B_WA, "undo")
+check("undo removes the saved link", notes() == f"-={LINK}", notes())
+r, _, _ = send(A_WA, "save it as docs")
+check("another user's link is never saved", psql(f"SELECT count(*) FROM notes WHERE user_id='{users['a']}'") == "0", r)
+r, _, _ = send(B_WA, "", png(8)); r, _, _ = send(B_WA, "1 Degree")
+check("a photo sent after the link is what gets saved", docs() == "id front,Photo,lunch,Degree" and notes() == f"-={LINK}", f"{docs()} {notes()} {r}")
+
+send(B_WA, "", png(9)); r, _, _ = send(B_WA, "", png(10))
+check("photos sent together are asked about together", "these 2 files" in r, r)
+first = psql(f"SELECT o.provider_message_id FROM outbound_messages o JOIN inbound_messages m ON m.id=o.in_reply_to WHERE m.user_id='{users['b']}' AND m.message_type='image' ORDER BY m.seq DESC OFFSET 1 LIMIT 1")
+r, _, _ = send(B_WA, "1 Degree copy", reply_to=first)
+check("swiping to reply answers for that photo only", docs().endswith(",Degree,Degree copy"), f"{docs()} {r}")
+r, _, _ = send(A_WA, "1")
+check("a number never touches another user's photo", psql(f"SELECT count(*) FROM documents WHERE user_id='{users['a']}'") == "3", r)
+r, _, _ = send(B_WA, "4")
+check("4 saves nothing", "didn't save" in r and docs().endswith(",Degree copy"), f"{docs()} {r}")
+r, _, _ = send(B_WA, "1")
+check("a closed question is not answered again", docs().endswith(",Degree copy"), f"{docs()} {r}")
 
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")

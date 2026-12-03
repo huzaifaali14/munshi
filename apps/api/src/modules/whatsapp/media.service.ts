@@ -4,7 +4,8 @@ import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { StorageService } from "../../common/storage/storage.module";
 import { env } from "../../config/env";
-import { AudioKind, ImageMime, sniffAudio, sniffImageMime } from "./media-type";
+import { sniffDocumentMime } from "../documents/documents.service";
+import { AudioKind, sniffAudio } from "./media-type";
 
 export class MediaRejectedError extends Error {
   constructor(readonly reason: "too_large" | "unsupported_type" | "download_failed") {
@@ -14,7 +15,7 @@ export class MediaRejectedError extends Error {
 
 export interface StoredMedia {
   key: string;
-  mime: ImageMime;
+  mime: string;
   sha256: string;
   size: number;
   bytes: Buffer;
@@ -51,9 +52,9 @@ export class MediaService {
   }
 
   /** Validates by content; the declared MIME type is never trusted. */
-  async fetchImage(userId: string, msg: MediaRow): Promise<StoredMedia> {
+  async fetchReceipt(userId: string, msg: MediaRow): Promise<StoredMedia> {
     const { key, bytes } = await this.fetchBytes(userId, msg);
-    const mime = sniffImageMime(bytes);
+    const mime = sniffDocumentMime(bytes);
     if (!mime) throw new MediaRejectedError("unsupported_type");
     return { key, mime, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, bytes };
   }

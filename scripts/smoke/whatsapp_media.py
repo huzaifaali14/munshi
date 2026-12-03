@@ -50,10 +50,11 @@ psql(f"INSERT INTO categories(user_id,name,kind,created_by) VALUES ('{uid}','Foo
 link_wa(uid, FROM)
 
 n = [0]
+def say(text): return send("text", None, caption=text)
 def send(kind, data, caption=None, filename=None):
     n[0] += 1; mid = f"media.{int(time.time())}.{n[0]}"; blobs[mid] = data; before = len(captured)
-    m = {"from": FROM, "id": mid, "timestamp": str(int(time.time())), "type": kind, kind: {"id": mid}}
-    if caption: m[kind]["caption"] = caption
+    m = {"from": FROM, "id": mid, "timestamp": str(int(time.time())), "type": kind, kind: {"id": mid} if kind != "text" else {"body": caption}}
+    if caption and kind != "text": m[kind]["caption"] = caption
     if filename: m[kind]["filename"] = filename
     body = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": "1"}, "messages": [m]}}]}]}).encode()
     sig = "sha256=" + hmac.new(b"dev-app-secret", body, hashlib.sha256).hexdigest()
@@ -67,9 +68,12 @@ docs = lambda: int(psql(f"SELECT count(*) FROM documents WHERE user_id='{uid}' A
 
 pdf = b"%PDF-1.4\ncar insurance policy"
 mid, r = send("document", pdf, filename="Car insurance.pdf")
+check("a PDF without a caption is asked about, not saved", docs() == 0 and r and "1. Save it as a document" in r[0] and "2. Log it as an expense" in r[0], str(r))
+mid, r = say("1")
 check("PDF document saved to the vault", docs() == 1 and psql(f"SELECT title FROM documents WHERE user_id='{uid}'") == "Car insurance.pdf" and r and "Saved" in r[0], str(r))
 check("queued for analysis", psql(f"SELECT analysis_status FROM documents WHERE user_id='{uid}'") == "pending")
 mid, r = send("document", pdf, filename="copy.pdf")
+mid, r = say("1")
 check("same file is not saved twice", docs() == 1 and r and "already in your documents" in r[0], str(r))
 
 jpeg = bytes([0xff, 0xd8, 0xff, 0xe0]) + b"fridge photo"
@@ -80,7 +84,7 @@ mid, r = send("image", bytes([0xff, 0xd8, 0xff, 0xe0]) + b"lunch receipt", capti
 check("other photos still go to the receipt reader", docs() == 2 and r and "Saved to your documents" not in r[0], str(r))
 
 mid, r = send("document", b"<html><script>alert(1)</script></html>", filename="x.pdf")
-check("HTML disguised as PDF is refused", docs() == 2 and r and "only save PDFs" in r[0], str(r))
+check("HTML disguised as PDF is refused", docs() == 2 and r and "save PDFs" in r[0], str(r))
 
 mid, r = send("audio", b"OggS\x00\x02TRANSCRIPT:spent 700 on tea\r\n")
 check("voice note becomes an expense", psql(f"SELECT amount_minor||':'||counterparty FROM transactions WHERE user_id='{uid}' AND source='whatsapp'") == "70000:tea", str(r))

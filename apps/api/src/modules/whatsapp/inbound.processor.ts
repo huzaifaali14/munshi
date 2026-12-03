@@ -10,6 +10,8 @@ import { INBOUND_QUEUE_NAME, InboundJob, REDIS } from "../../common/queue/queue.
 import { DocumentsService, sniffDocumentMime, cleanFilename } from "../documents/documents.service";
 import { ReceiptPipeline } from "../finance/receipt.pipeline";
 import { OrchestratorService } from "../orchestration/orchestrator.service";
+import { AttachmentChoiceService, type WaitingAttachment } from "./attachment-choice.service";
+import type { Choice } from "./attachment-choice";
 import { IngestionService } from "./ingestion.service";
 import { extractLinkCode } from "./link-code";
 import { LinkingService } from "./linking.service";
@@ -31,6 +33,11 @@ interface InboundRow {
   reply_to_provider_id: string | null;
   status: string;
 }
+
+/** A file sent with these words is a bill to log, not a document to keep. */
+const EXPENSE_CAPTION = /\b(?:receipt|bill|expense|paid|spent)\b/i;
+
+const INBOUND_COLUMNS = "id, user_id, wa_hash, wa_enc, text, message_type, media_id, media_storage_key, media_filename, reply_to_provider_id, status";
 
 type FinalStatus = "done" | "needs_review" | "failed";
 
@@ -61,6 +68,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     private readonly receipts: ReceiptPipeline,
     private readonly documents: DocumentsService,
     private readonly voice: VoiceService,
+    private readonly choices: AttachmentChoiceService,
     private readonly orchestrator: OrchestratorService,
   ) {}
 
@@ -112,7 +120,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
 
   async process(inboundMessageId: string): Promise<void> {
     const { rows } = await this.pool.query<InboundRow>(
-      "SELECT id, user_id, wa_hash, wa_enc, text, message_type, media_id, media_storage_key, media_filename, reply_to_provider_id, status FROM inbound_messages WHERE id = $1",
+      `SELECT ${INBOUND_COLUMNS} FROM inbound_messages WHERE id = $1`,
       [inboundMessageId],
     );
     const msg = rows[0];
@@ -148,14 +156,22 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   }
 
   private async handleLinked(msg: InboundRow, userId: string): Promise<void> {
+    const attachment = msg.message_type === "image" || msg.message_type === "document";
+    if (attachment && !msg.text?.trim()) return this.askAboutAttachment(msg, userId);
     if (msg.message_type === "image") {
       const save = parseSaveCaption(msg.text);
       return save ? this.handleDocument(msg, userId, save.name) : this.handleReceiptImage(msg, userId);
     }
-    if (msg.message_type === "document") return this.handleDocument(msg, userId, msg.media_filename);
+    if (msg.message_type === "document") {
+      const save = parseSaveCaption(msg.text);
+      if (!save && EXPENSE_CAPTION.test(msg.text!)) return this.handleReceiptImage(msg, userId);
+      return this.handleDocument(msg, userId, save?.name ?? msg.media_filename ?? msg.text);
+    }
     if (msg.message_type === "audio") return this.handleVoice(msg, userId);
 
     if (msg.message_type === "text" && msg.text) {
+      const answered = await this.answerAttachment(msg, userId, msg.text);
+      if (answered) return this.reply(userId, msg, answered.reply, answered.transactionId);
       const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text: msg.text, replyToProviderId: msg.reply_to_provider_id });
       await this.finish(msg.id, result.status, result.error);
       await this.reply(userId, msg, result.reply);
@@ -166,19 +182,77 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     await this.reply(userId, msg, "I can read text, receipt photos and voice notes, and save documents. Send a PDF or a photo captioned \"save\".");
   }
 
+  /** No caption: nothing is read or saved until the user says what it is. The bytes are fetched now because Meta's copy expires. */
+  private async askAboutAttachment(msg: InboundRow, userId: string): Promise<void> {
+    try {
+      if (!sniffDocumentMime(await this.media.fetchFile(userId, msg))) throw new MediaRejectedError("unsupported_type");
+      const question = await this.choices.ask(userId, msg.id, msg.message_type === "image" ? "photo" : "file");
+      await this.finish(msg.id, "done", null);
+      await this.reply(userId, msg, question);
+    } catch (err) {
+      if (!(err instanceof MediaRejectedError)) throw err;
+      await this.finish(msg.id, "failed", err.reason);
+      await this.reply(userId, msg, MEDIA_REJECTED_REPLY[err.reason]!);
+    }
+  }
+
+  /** The user's "1", "2"... for photos or files they sent without a caption. Null when the message is about something else. */
+  private async answerAttachment(msg: InboundRow, userId: string, text: string): Promise<{ reply: string; transactionId?: string } | null> {
+    const answer = await this.choices.answerOf(userId, msg.id, text, msg.reply_to_provider_id);
+    if (!answer) return null;
+    const results: { reply: string; transactionId?: string }[] = [];
+    if (answer.choice.kind === "ignore") results.push({ reply: answer.waiting.length > 1 ? "Okay, I didn't save them." : "Okay, I didn't save it." });
+    else for (const w of answer.waiting) results.push(await this.applyChoice(userId, w, answer.choice));
+    // Links the expenses to this message too, so "undo" right after the answer finds them.
+    for (const [seq, r] of results.entries()) {
+      if (!r.transactionId) continue;
+      await this.pool.query(
+        `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json, status, result_text, entity_type, entity_id)
+         VALUES ($1, $2, $3, 'receipt.log', '{"type":"receipt.log"}', 'done', $4, 'transaction', $5) ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
+        [userId, msg.id, seq, r.reply, r.transactionId],
+      );
+    }
+    await this.choices.close(answer.waiting, answer.choice.kind === "ignore" ? "cancelled" : "confirmed");
+    await this.finish(msg.id, "done", null);
+    return { reply: results.map((r) => r.reply).join("\n"), transactionId: results.length === 1 ? results[0]!.transactionId : undefined };
+  }
+
+  /** Safe to repeat: a file is stored once by its content and a receipt is logged once per message. */
+  private async applyChoice(userId: string, waiting: WaitingAttachment, choice: Choice): Promise<{ reply: string; transactionId?: string }> {
+    const row = (await this.pool.query<InboundRow>(`SELECT ${INBOUND_COLUMNS} FROM inbound_messages WHERE id = $1 AND user_id = $2`, [waiting.inboundId, userId])).rows[0]!;
+    const lines: string[] = [];
+    let transactionId: string | undefined;
+    try {
+      if (choice.kind === "document" || choice.kind === "both") {
+        const name = choice.kind === "document" ? choice.name : null;
+        lines.push(await this.storeDocument(row, userId, name ?? row.media_filename ?? "Photo"));
+      }
+      if (choice.kind === "expense" || choice.kind === "both") {
+        const result = await this.receipts.process({ userId, inboundMessageId: row.id, caption: null, media: await this.media.fetchReceipt(userId, row) });
+        await this.finish(row.id, result.status, result.error);
+        lines.push(result.reply);
+        transactionId = result.transactionId;
+      }
+    } catch (err) {
+      if (!(err instanceof MediaRejectedError)) throw err;
+      lines.push(MEDIA_REJECTED_REPLY[err.reason]!);
+    }
+    return { reply: lines.join("\n"), transactionId };
+  }
+
+  private async storeDocument(msg: InboundRow, userId: string, name: string | null): Promise<string> {
+    const bytes = await this.media.fetchFile(userId, msg);
+    if (!sniffDocumentMime(bytes)) throw new MediaRejectedError("unsupported_type");
+    const { document, created } = await this.documents.store(userId, bytes, cleanFilename(name ?? undefined));
+    if (!created) return `“${document.title}” is already in your documents.`;
+    return `Saved “${document.title}” to your documents.${env.AI_PROVIDER === "openai" ? " I'll read it and remind you before it expires, if it has an expiry date." : ""}`;
+  }
+
   private async handleDocument(msg: InboundRow, userId: string, name: string | null): Promise<void> {
     try {
-      const bytes = await this.media.fetchFile(userId, msg);
-      if (!sniffDocumentMime(bytes)) throw new MediaRejectedError("unsupported_type");
-      const { document, created } = await this.documents.store(userId, bytes, cleanFilename(name ?? undefined));
+      const reply = await this.storeDocument(msg, userId, name);
       await this.finish(msg.id, "done", null);
-      await this.reply(
-        userId,
-        msg,
-        created
-          ? `Saved “${document.title}” to your documents.${env.AI_PROVIDER === "openai" ? " I'll read it and remind you before it expires, if it has an expiry date." : ""}`
-          : `“${document.title}” is already in your documents.`,
-      );
+      await this.reply(userId, msg, reply);
     } catch (err) {
       if (!(err instanceof MediaRejectedError)) throw err;
       await this.finish(msg.id, "failed", err.reason);
@@ -197,9 +271,11 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
         }
         text = heard.text;
       }
+      const heardAs = text.length > 200 ? `${text.slice(0, 199)}…` : text;
+      const answered = await this.answerAttachment(msg, userId, text);
+      if (answered) return this.reply(userId, msg, `🎙 “${heardAs}”\n${answered.reply}`, answered.transactionId);
       const result = await this.orchestrator.handle({ inboundMessageId: msg.id, userId, text, replyToProviderId: msg.reply_to_provider_id });
       await this.finish(msg.id, result.status, result.error);
-      const heardAs = text.length > 200 ? `${text.slice(0, 199)}…` : text;
       await this.reply(userId, msg, `🎙 “${heardAs}”\n${result.reply}`);
       await this.sendDocuments(userId, msg, result.documentIds);
     } catch (err) {
@@ -211,7 +287,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
 
   private async handleReceiptImage(msg: InboundRow, userId: string): Promise<void> {
     try {
-      const media = await this.media.fetchImage(userId, msg);
+      const media = await this.media.fetchReceipt(userId, msg);
       const result = await this.receipts.process({ userId, inboundMessageId: msg.id, caption: msg.text, media });
       await this.finish(msg.id, result.status, result.error);
       await this.reply(userId, msg, result.reply, result.transactionId);

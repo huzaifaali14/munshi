@@ -1,6 +1,7 @@
 import { CURRENCY_EXPONENTS, type IntentAction } from "@munshi/contracts";
 import { amountsInText } from "../ai/amount-guard";
 import { currencyOf } from "../ai/rule-router";
+import { linksIn } from "./link-save";
 
 /**
  * A change the agent proposes must come from the user's own words. Tool results (stored notes, receipt fields,
@@ -59,7 +60,10 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
     }
     case "note.create": {
       const p = action.payload;
-      return textGrounded([p.title ?? "", p.content, ...(p.tags ?? [])].join(" "), userWords) ? null : { kind: "text" };
+      // A link is kept exactly as the user sent it, never one the model altered or read somewhere else.
+      const sent = new Set(linksIn(userText));
+      if (linksIn(p.content).some((l) => !sent.has(l))) return { kind: "text" };
+      return textGrounded([p.title ?? "", p.content, ...(p.tags ?? []).filter((t) => t !== "link")].join(" "), userWords) ? null : { kind: "text" };
     }
     case "task.create":
       return textGrounded(`${action.payload.title} ${action.payload.due_expression ?? ""}`, userWords) ? null : { kind: "text" };

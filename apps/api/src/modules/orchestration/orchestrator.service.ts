@@ -18,6 +18,7 @@ import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
 import { AgentFailedError, AgentService, type AgentTurn } from "./agent.service";
 import { AgentToolsService } from "./agent-tools";
+import { isBareLink, linksIn, parseLinkSave } from "./link-save";
 
 export interface OrchestrationInput {
   inboundMessageId: string;
@@ -98,6 +99,8 @@ const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
 const UNDO_WINDOW_MINUTES = 10;
 const MAX_FILES_PER_REPLY = 3;
+/** A menu answer ("2") is not an amount the user gave, so it must not support one later. */
+const MENU_NUMBER = /^\s*[1-4][.)]?\s*$/;
 const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
 
 /** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
@@ -149,6 +152,14 @@ export class OrchestratorService {
     const fix = text.match(CORRECTION);
     if (fix) return this.correct(input, fix[1]!, fix[2], fix[3]);
 
+    // "save this link ..." or, after sending one, "save it as docs". A photo sent after the link is what "it" means instead.
+    const keepLink = parseLinkSave(text);
+    if (keepLink) {
+      const here = linksIn(text);
+      const links = here.length ? here : await this.recentLinks(input);
+      if (links.length) return this.run(input, user, [this.linkNote(links, keepLink.name)], 1);
+    }
+
     // A photo sent just before, to be kept as a document. Without such a photo the words are routed like any other message.
     const keep = parseSaveFollowUp(text);
     if (keep) {
@@ -166,6 +177,8 @@ export class OrchestratorService {
       if (continued) return continued;
       await this.closePending(pending.id, "cancelled"); // the user moved on to something else
     }
+
+    if (isBareLink(text)) return this.done('I can\'t open links, but I can keep this one for you. Reply "save it", or "save it as" and a name.');
 
     const categories = (await this.pool.query<{ name: string; kind: string }>("SELECT name, kind FROM categories WHERE user_id = $1 AND archived_at IS NULL", [input.userId])).rows;
     const routerInput = {
@@ -267,7 +280,7 @@ export class OrchestratorService {
     return rows.reverse().map((r) => {
       const marker = r.message_type === "image" ? "(sent a photo)" : r.message_type === "document" ? "(sent a file)" : null;
       const text = r.text?.slice(0, 1000) ?? "";
-      return { user: marker ? `${marker}${text ? ` ${text}` : ""}` : text, assistant: r.reply_text.slice(0, 1000), userWords: text };
+      return { user: marker ? `${marker}${text ? ` ${text}` : ""}` : text, assistant: r.reply_text.slice(0, 1000), userWords: MENU_NUMBER.test(text) ? "" : text };
     });
   }
 
@@ -538,7 +551,9 @@ export class OrchestratorService {
       }
       case "note.create": {
         const n = await this.notes.create(userId, { content: action.payload.content, title: action.payload.title ?? null, tags: action.payload.tags }, key);
-        return { text: `Note saved: "${this.clip(n.content, 60)}"`, entityType: "note", entityId: n.id };
+        const links = linksIn(n.content);
+        const text = links.join("\n") === n.content ? `Saved ${links.length > 1 ? "the links" : "the link"} to your notes${n.title ? ` as “${this.clip(n.title, 60)}”` : ""}:\n${this.clip(n.content, 300)}` : `Note saved: "${this.clip(n.content, 60)}"`;
+        return { text, entityType: "note", entityId: n.id };
       }
       case "task.create": {
         const expr = action.payload.due_expression;
@@ -601,6 +616,24 @@ export class OrchestratorService {
     }
   }
 
+  private linkNote(links: string[], name: string | null): IntentAction {
+    return { type: "note.create", payload: { content: links.join("\n"), title: name, tags: ["link"] } };
+  }
+
+  /** Links in the message replied to, otherwise in the user's latest message of the past half hour that had a link, photo or file. */
+  private async recentLinks(input: OrchestrationInput): Promise<string[]> {
+    const row = (
+      await this.pool.query<{ text: string | null; message_type: string }>(
+        `SELECT text, message_type FROM inbound_messages
+          WHERE user_id = $1 AND seq < (SELECT seq FROM inbound_messages WHERE id = $2)
+            AND (provider_message_id = $3 OR (received_at > now() - interval '30 minutes' AND (text ~* 'https?://' OR message_type IN ('image', 'document'))))
+          ORDER BY (provider_message_id IS NOT DISTINCT FROM $3) DESC, seq DESC LIMIT 1`,
+        [input.userId, input.inboundMessageId, input.replyToProviderId ?? null],
+      )
+    ).rows[0];
+    return row && row.message_type === "text" ? linksIn(row.text ?? "") : [];
+  }
+
   private async savePhoto(input: OrchestrationInput, name: string | null): Promise<{ text: string; entityType: string; entityId: string } | null> {
     const res = await this.documents.storeRecentPhoto(input.userId, input.inboundMessageId, name, input.replyToProviderId ?? null);
     if (!res) return null;
@@ -648,10 +681,10 @@ export class OrchestratorService {
   // ---------- clarification state ----------
 
   private async openPending(userId: string): Promise<{ id: string; payload: PendingPayload } | null> {
-    await this.pool.query("UPDATE pending_actions SET status = 'expired' WHERE user_id = $1 AND status = 'open' AND expires_at <= now()", [userId]);
+    await this.pool.query("UPDATE pending_actions SET status = 'expired' WHERE user_id = $1 AND action_type = 'date_clarification' AND status = 'open' AND expires_at <= now()", [userId]);
     const row = (
       await this.pool.query<{ id: string; payload_json: PendingPayload }>(
-        "SELECT id, payload_json FROM pending_actions WHERE user_id = $1 AND status = 'open' ORDER BY expires_at DESC LIMIT 1",
+        "SELECT id, payload_json FROM pending_actions WHERE user_id = $1 AND action_type = 'date_clarification' AND status = 'open' ORDER BY expires_at DESC LIMIT 1",
         [userId],
       )
     ).rows[0];

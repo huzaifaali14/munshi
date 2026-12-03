@@ -5,6 +5,7 @@ import { DocumentsModule } from "../documents/documents.module";
 import { FinanceModule } from "../finance/finance.module";
 import { MessagingModule } from "../messaging/messaging.module";
 import { OrchestrationModule } from "../orchestration/orchestration.module";
+import { AttachmentChoiceService } from "./attachment-choice.service";
 import { InboundProcessor } from "./inbound.processor";
 import { IngestionService } from "./ingestion.service";
 import { LinkController } from "./link.controller";
@@ -18,6 +19,6 @@ import { WebhookController } from "./webhook.controller";
 @Module({
   imports: [AiModule, AuthModule, DocumentsModule, FinanceModule, MessagingModule, OrchestrationModule],
   controllers: [WebhookController, LinkController, MessagesController],
-  providers: [IngestionService, LinkingService, MediaService, MessagesService, VoiceService, InboundProcessor],
+  providers: [AttachmentChoiceService, IngestionService, LinkingService, MediaService, MessagesService, VoiceService, InboundProcessor],
 })
 export class WhatsappModule {}

@@ -43,7 +43,7 @@ sim("rc.3", mock({**good, "total_minor": 999999}), img3)       # total does not 
 sim("rc.4", mock({**good, "total_minor": None}), img4)          # missing total
 sim("rc.5", mock(good), img1)                                    # same image, new message
 sim("rc.6", mock(good), b"<html>not an image</html>")           # not an image
-sim("rc.7", None, img5)                                          # no caption: unreadable
+sim("rc.7", None, img5)                                          # no caption: asked what it is, nothing read
 sim("rc.8", None, None, text="spent 500 on lunch")               # text: placeholder
 time.sleep(6)
 

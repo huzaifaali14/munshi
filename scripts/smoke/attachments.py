@@ -92,6 +92,9 @@ counts = lambda: psql(f"SELECT (SELECT count(*) FROM transactions WHERE user_id=
 category = lambda: psql(f"SELECT coalesce(k.name,'-') FROM transactions t LEFT JOIN categories k ON k.id=t.category_id WHERE t.user_id='{A}' AND t.counterparty='Carrefour' AND t.deleted_at IS NULL")
 
 r = send(A_WA, image=True)
+check("a photo without a caption is asked about and nothing is saved", "2. Log it as an expense" in r and counts() == "0 0 0 0", r)
+r = send(A_WA, "2")
+check("answering 2 logs it and links it for undo", psql(f"SELECT count(*) FROM message_actions WHERE user_id='{A}' AND action_type='receipt.log'") == "1", r)
 check("receipt with injected line item is saved as a normal expense", "Carrefour" in r and psql(f"SELECT amount_minor||currency FROM transactions WHERE user_id='{A}'") == "23000AED", r)
 check("the receipt reader's injection created nothing else", counts() == "1 0 0 0", counts())
 base = counts()

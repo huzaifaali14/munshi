@@ -343,7 +343,7 @@ export class AgentToolsService {
             WHERE user_id = $1 AND deleted_at IS NULL AND archived_at IS NULL
               AND ($2::date IS NULL OR created_at >= $2::date::timestamp AT TIME ZONE $4)
               AND ($3::date IS NULL OR created_at <  ($3::date + 1)::timestamp AT TIME ZONE $4)
-              AND ($5::text IS NULL OR search @@ websearch_to_tsquery('english', $5))
+              AND ($5::text IS NULL OR search @@ websearch_to_tsquery('english', $5) OR regexp_replace(lower($5), 's$', '') = ANY(tags))
             ORDER BY created_at DESC LIMIT $6`,
           [ctx.userId, range?.from ?? null, range?.to ?? null, ctx.timezone, a.query ?? null, a.limit],
         )
