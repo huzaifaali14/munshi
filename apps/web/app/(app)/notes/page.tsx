@@ -1,7 +1,10 @@
 import Link from "next/link";
+import { Archive, ArrowLeft, NotebookPen } from "lucide-react";
 import { notePageSchema } from "@munshi/contracts";
 import { apiGet } from "../../../lib/api";
-import { inputCls, primaryBtn } from "../../../lib/styles";
+import { FormDialog } from "../../../components/dialog";
+import { SearchBar } from "../../../components/search-bar";
+import { EmptyState, Input, PageHeader, buttonCls } from "../../../components/ui";
 import { NoteCard, NoteForm } from "./note-parts";
 
 type Search = { q?: string; tag?: string; archived?: string; cursor?: string };
@@ -16,38 +19,47 @@ export default async function NotesPage({ searchParams }: { searchParams: Promis
   if (page.next_cursor) next.set("cursor", page.next_cursor);
 
   return (
-    <main className="space-y-5">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold tracking-tight">{archived ? "Archived notes" : "Notes"}</h1>
-        <Link href={archived ? "/notes" : "/notes?archived=true"} className="text-sm text-stone-600 underline">
-          {archived ? "Back to notes" : "Archive"}
-        </Link>
-      </div>
+    <main className="space-y-6">
+      <PageHeader
+        title={archived ? "Archived notes" : "Notes"}
+        description={archived ? "Notes you put away. Restore one to bring it back." : "Notes and links you keep here or send on WhatsApp."}
+        actions={
+          <>
+            <Link href={archived ? "/notes" : "/notes?archived=true"} className={buttonCls()}>
+              {archived ? <ArrowLeft aria-hidden="true" /> : <Archive aria-hidden="true" />}
+              {archived ? "Back to notes" : "Archive"}
+            </Link>
+            {!archived && (
+              <FormDialog label="Add note" title="Add note">
+                <NoteForm />
+              </FormDialog>
+            )}
+          </>
+        }
+      />
 
-      {!archived && <NoteForm />}
-
-      <form method="get" className="flex gap-2">
+      <SearchBar q={sp.q} placeholder="Search notes">
         {archived && <input type="hidden" name="archived" value="true" />}
-        <input name="q" defaultValue={sp.q} placeholder="Search notes" className={inputCls} />
-        <input name="tag" defaultValue={sp.tag} placeholder="Tag" className={`${inputCls} max-w-32`} />
-        <button className={primaryBtn}>Search</button>
-      </form>
+        <div className="w-32 flex-none">
+          <Input name="tag" defaultValue={sp.tag} placeholder="Tag" aria-label="Tag" />
+        </div>
+      </SearchBar>
 
       {page.items.length === 0 ? (
-        <p className="rounded-md border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-600">
-          {sp.q || sp.tag ? "No notes match." : archived ? "No archived notes." : 'No notes yet. Add one above, or message Munshi: "note: ...".'}
-        </p>
+        <EmptyState icon={NotebookPen} title={sp.q || sp.tag ? "No matching notes" : archived ? "No archived notes" : "No notes yet"}>
+          {sp.q || sp.tag ? "Try another word or tag." : archived ? "Notes you archive show up here." : "Add one here, or message Munshi: “note: …”."}
+        </EmptyState>
       ) : (
-        <ul className="space-y-3">
+        <ul className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {page.items.map((n) => (
-            <li key={n.id}>
+            <li key={n.id} className="min-w-0">
               <NoteCard note={n} />
             </li>
           ))}
         </ul>
       )}
       {page.next_cursor && (
-        <Link href={`/notes?${next}`} className="inline-block rounded-md border border-stone-300 px-4 py-2 text-sm hover:bg-stone-100">
+        <Link href={`/notes?${next}`} className={buttonCls()}>
           Next page
         </Link>
       )}

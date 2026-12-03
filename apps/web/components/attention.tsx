@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { ProcessedMessage, ReminderInboxItem } from "@munshi/contracts";
 import { api, problem } from "../lib/client";
 import { formatDate } from "../lib/format";
+import { Button, Card, CardHeader, ErrorText } from "./ui";
 
 const ERROR_TEXT: Record<string, string> = {
   ai_limit: "Daily scan limit reached",
@@ -35,35 +36,39 @@ export function Attention({ messages, inbox }: { messages: ProcessedMessage[]; i
   }
 
   if (messages.length === 0 && inbox.length === 0) return null;
-  const btn = "rounded-md border border-stone-300 px-2.5 py-1 text-xs hover:bg-stone-100 disabled:opacity-50";
 
   return (
-    <section aria-label="Needs attention" className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-      <h2 className="font-medium">Needs your attention</h2>
-      {error && <p className="text-red-700">{error}</p>}
-      <ul className="space-y-2">
+    <Card aria-label="Needs attention">
+      <CardHeader title="Needs your attention" description="Reminders that didn't reach WhatsApp, and messages Munshi couldn't finish." />
+      {error && (
+        <div className="px-5 pt-3">
+          <ErrorText>{error}</ErrorText>
+        </div>
+      )}
+      <ul className="mt-3 divide-y divide-line border-t">
         {inbox.map((r) => (
-          <li key={r.id} className="flex items-center justify-between gap-3">
-            <span>
-              Reminder: <strong>{r.title}</strong> <span className="text-amber-800">({formatDate(r.fire_at.slice(0, 10))}, not delivered on WhatsApp)</span>
-            </span>
-            <button className={btn} disabled={busy === r.id} onClick={() => run(r.id, `/reminders/inbox/${r.id}/dismiss`)}>
+          <li key={r.id} className="flex items-center justify-between gap-3 px-5 py-2.5">
+            <div className="min-w-0">
+              <p className="truncate font-medium">{r.title}</p>
+              <p className="text-[13px] text-warning">Reminder for {formatDate(r.fire_at.slice(0, 10))}, not delivered on WhatsApp</p>
+            </div>
+            <Button size="sm" disabled={busy === r.id} onClick={() => run(r.id, `/reminders/inbox/${r.id}/dismiss`)}>
               Dismiss
-            </button>
+            </Button>
           </li>
         ))}
         {messages.map((m) => (
-          <li key={m.id} className="flex items-center justify-between gap-3">
-            <span className="min-w-0">
-              <span className="font-medium">{m.preview ?? `A ${m.message_type} message`}</span>{" "}
-              <span className="text-amber-800">· {ERROR_TEXT[m.error ?? ""] ?? m.error ?? "Needs review"}</span>
-            </span>
-            <button className={btn} disabled={busy === m.id} onClick={() => run(m.id, `/messages/${m.id}/retry`)}>
+          <li key={m.id} className="flex items-center justify-between gap-3 px-5 py-2.5">
+            <div className="min-w-0">
+              <p className="truncate font-medium">{m.preview ?? `A ${m.message_type} message`}</p>
+              <p className="text-[13px] text-warning">{ERROR_TEXT[m.error ?? ""] ?? m.error ?? "Needs review"}</p>
+            </div>
+            <Button size="sm" disabled={busy === m.id} onClick={() => run(m.id, `/messages/${m.id}/retry`)}>
               Retry
-            </button>
+            </Button>
           </li>
         ))}
       </ul>
-    </section>
+    </Card>
   );
 }

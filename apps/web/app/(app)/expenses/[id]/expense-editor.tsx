@@ -2,9 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Check, Trash2 } from "lucide-react";
 import { CURRENCY_EXPONENTS, formatMinor, parseMajor, type Category, type ExpenseDetail } from "@munshi/contracts";
-
-const input = "w-full rounded-md border border-stone-300 px-3 py-2 text-sm";
+import { useConfirm } from "../../../../components/dialog";
+import { Alert, Button, Field, Input, Select } from "../../../../components/ui";
 
 function toMajor(minor: number, exponent: number): string {
   return formatMinor(minor, "", exponent).trim();
@@ -12,6 +13,7 @@ function toMajor(minor: number, exponent: number): string {
 
 export function ExpenseEditor({ expense, categories, apiUrl }: { expense: ExpenseDetail; categories: Category[]; apiUrl: string }) {
   const router = useRouter();
+  const ask = useConfirm();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [form, setForm] = useState({
@@ -75,7 +77,7 @@ export function ExpenseEditor({ expense, categories, apiUrl }: { expense: Expens
   }
 
   async function remove() {
-    if (!window.confirm("Delete this expense?")) return;
+    if (!(await ask({ title: "Delete this expense?", body: "It will be removed from your records and reports.", confirmLabel: "Delete expense" }))) return;
     if (await call(`/expenses/${expense.id}`, "DELETE")) {
       router.push("/expenses");
       router.refresh();
@@ -83,55 +85,52 @@ export function ExpenseEditor({ expense, categories, apiUrl }: { expense: Expens
   }
 
   return (
-    <form onSubmit={save} className="space-y-3">
-      <label className="block text-sm">
-        <span className="mb-1 block text-stone-600">Merchant</span>
-        <input className={input} value={form.merchant} onChange={set("merchant")} maxLength={200} required />
-      </label>
-      <div className="grid grid-cols-2 gap-3">
-        <label className="block text-sm">
-          <span className="mb-1 block text-stone-600">Amount ({expense.currency})</span>
-          <input className={`${input} tabular-nums`} value={form.amount} onChange={set("amount")} inputMode="decimal" required />
-        </label>
-        <label className="block text-sm">
-          <span className="mb-1 block text-stone-600">Date</span>
-          <input type="date" className={input} value={form.transaction_date} onChange={set("transaction_date")} required />
-        </label>
-      </div>
-      <label className="block text-sm">
-        <span className="mb-1 block text-stone-600">Category</span>
-        <select className={input} value={form.category_id} onChange={set("category_id")}>
-          <option value="">Uncategorized</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block text-sm">
-        <span className="mb-1 block text-stone-600">Payment method</span>
-        <input className={input} value={form.payment_method} onChange={set("payment_method")} maxLength={50} />
-      </label>
-
-      {message && (
-        <p role="status" className={`rounded-md px-3 py-2 text-sm ${message.kind === "ok" ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-800"}`}>
-          {message.text}
-        </p>
-      )}
-
-      <div className="flex flex-wrap gap-2 pt-1">
-        <button disabled={busy} className="rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700 disabled:opacity-50">
-          Save changes
-        </button>
-        {expense.status === "pending_review" && (
-          <button type="button" onClick={confirm} disabled={busy} className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50">
-            Confirm as correct
-          </button>
+    <form onSubmit={save}>
+      <div className="grid grid-cols-2 gap-4 p-5">
+        <Field label="Merchant" className="col-span-2">
+          <Input value={form.merchant} onChange={set("merchant")} maxLength={200} required />
+        </Field>
+        <Field label={`Amount (${expense.currency})`}>
+          <Input className="tabular-nums" value={form.amount} onChange={set("amount")} inputMode="decimal" required />
+        </Field>
+        <Field label="Date">
+          <Input type="date" value={form.transaction_date} onChange={set("transaction_date")} required />
+        </Field>
+        <Field label="Category">
+          <Select value={form.category_id} onChange={set("category_id")}>
+            <option value="">Uncategorized</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Payment method">
+          <Input value={form.payment_method} onChange={set("payment_method")} maxLength={50} />
+        </Field>
+        {message && (
+          <div className="col-span-2">
+            <Alert tone={message.kind === "ok" ? "success" : "danger"} title={message.text} />
+          </div>
         )}
-        <button type="button" onClick={remove} disabled={busy} className="rounded-md border border-red-300 px-4 py-2 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-b-lg border-t bg-surface-subtle px-5 py-3">
+        <Button variant="ghost" onClick={remove} disabled={busy}>
+          <Trash2 aria-hidden="true" />
           Delete
-        </button>
+        </Button>
+        <div className="flex flex-wrap gap-2">
+          {expense.status === "pending_review" && (
+            <Button onClick={confirm} disabled={busy}>
+              <Check aria-hidden="true" />
+              Confirm as correct
+            </Button>
+          )}
+          <Button type="submit" variant="primary" disabled={busy}>
+            Save changes
+          </Button>
+        </div>
       </div>
     </form>
   );

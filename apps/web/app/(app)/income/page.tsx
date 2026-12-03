@@ -1,6 +1,8 @@
+import { ArrowDownLeft, Repeat, Trash2 } from "lucide-react";
 import { authUserSchema, categoryListSchema, formatMoney, incomeSchema, pageSchema, recurringListSchema } from "@munshi/contracts";
 import { ActionButton } from "../../../components/forms";
-import { dangerBtn } from "../../../lib/styles";
+import { FormDialog } from "../../../components/dialog";
+import { EmptyState, List, PageHeader, SectionHeader, buttonCls } from "../../../components/ui";
 import { apiGet } from "../../../lib/api";
 import { formatDate } from "../../../lib/format";
 import { IncomeForm } from "./income-form";
@@ -16,43 +18,70 @@ export default async function IncomePage({ searchParams }: { searchParams: Promi
   ]);
 
   return (
-    <main className="space-y-5">
-      <h1 className="text-2xl font-semibold tracking-tight">Income</h1>
-      <IncomeForm categories={categories} defaultCurrency={me.default_currency} />
+    <main className="space-y-10">
+      <section className="space-y-6">
+        <PageHeader
+          title="Income"
+          description="Money you received, from WhatsApp or added here."
+          actions={
+            <FormDialog label="Add income" title="Add income">
+              <IncomeForm categories={categories} defaultCurrency={me.default_currency} />
+            </FormDialog>
+          }
+        />
 
-      {page.items.length === 0 ? (
-        <p className="rounded-md border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-600">
-          No income recorded yet. Add it above, or message Munshi: &ldquo;received 250000 from salary&rdquo;.
-        </p>
-      ) : (
-        <ul className="divide-y divide-stone-200 rounded-md border border-stone-200 bg-white">
-          {page.items.map((i) => (
-            <li key={i.id} className="flex items-center justify-between gap-3 px-4 py-3">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{i.source ?? "Income"}</p>
-                <p className="text-sm text-stone-600">
-                  {formatDate(i.received_on)} · {i.category?.name ?? "Uncategorized"}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-3">
-                <span className="font-medium tabular-nums">{formatMoney(i.amount_minor, i.currency)}</span>
-                <ActionButton path={`/income/${i.id}`} method="DELETE" label="Delete" confirm="Delete this income record?" className={dangerBtn} />
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {page.next_cursor && (
-        <a href={`/income?cursor=${encodeURIComponent(page.next_cursor)}`} className="inline-block rounded-md border border-stone-300 px-4 py-2 text-sm hover:bg-stone-100">
-          Next page
-        </a>
-      )}
+        {page.items.length === 0 ? (
+          <EmptyState icon={ArrowDownLeft} title="No income yet">
+            Add it here, or message Munshi: &ldquo;received 250000 from salary&rdquo;.
+          </EmptyState>
+        ) : (
+          <List>
+            {page.items.map((i) => (
+              <li key={i.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{i.source ?? "Income"}</p>
+                  <p className="text-[13px] text-ink-muted">
+                    {formatDate(i.received_on)} · {i.category?.name ?? "Uncategorized"}
+                  </p>
+                </div>
+                <div className="flex flex-none items-center gap-2">
+                  <span className="font-medium tabular-nums">{formatMoney(i.amount_minor, i.currency)}</span>
+                  <ActionButton
+                    path={`/income/${i.id}`}
+                    method="DELETE"
+                    label={`Delete ${i.source ?? "income"}`}
+                    icon={<Trash2 aria-hidden="true" />}
+                    confirm={{ title: "Delete this income record?", body: "It will be removed from your records and reports.", confirmLabel: "Delete record" }}
+                  />
+                </div>
+              </li>
+            ))}
+          </List>
+        )}
+        {page.next_cursor && (
+          <a href={`/income?cursor=${encodeURIComponent(page.next_cursor)}`} className={buttonCls()}>
+            Next page
+          </a>
+        )}
+      </section>
 
-      <section className="space-y-3" aria-label="Recurring">
-        <h2 className="text-lg font-semibold tracking-tight">Recurring</h2>
-        <p className="text-sm text-stone-600">Salary, rent and other regular items are added automatically on their date.</p>
-        <RecurringForm defaultCurrency={me.default_currency} />
-        {recurring.length > 0 && <RecurringList items={recurring} />}
+      <section className="space-y-4" aria-label="Recurring">
+        <SectionHeader
+          title="Recurring"
+          description="Salary, rent and other regular items are added automatically on their date."
+          actions={
+            <FormDialog label="Add recurring" title="Add recurring item" variant="secondary">
+              <RecurringForm defaultCurrency={me.default_currency} />
+            </FormDialog>
+          }
+        />
+        {recurring.length > 0 ? (
+          <RecurringList items={recurring} />
+        ) : (
+          <EmptyState icon={Repeat} title="No recurring items">
+            Add one for anything that repeats, like salary or rent.
+          </EmptyState>
+        )}
       </section>
     </main>
   );

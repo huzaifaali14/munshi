@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { ArrowLeft, Receipt } from "lucide-react";
 import { notFound } from "next/navigation";
 import { categoryListSchema, expenseDetailSchema, formatMoney } from "@munshi/contracts";
+import { Alert, Card, CardHeader, EmptyState, PageHeader, TD, TH, Table } from "../../../../components/ui";
 import { API, apiGet, apiGetOrNull } from "../../../../lib/api";
-import { REVIEW_REASONS } from "../../../../lib/format";
+import { REVIEW_REASONS, formatDate } from "../../../../lib/format";
 import { ExpenseEditor } from "./expense-editor";
 
 export default async function ExpensePage({ params }: { params: Promise<{ id: string }> }) {
@@ -12,57 +14,65 @@ export default async function ExpensePage({ params }: { params: Promise<{ id: st
   const categories = await apiGet("/categories?kind=expense", categoryListSchema);
 
   return (
-    <main className="space-y-5">
-      <Link href="/expenses" className="text-sm text-stone-600 hover:text-stone-900">
-        ← Expenses
-      </Link>
-      <h1 className="text-2xl font-semibold tracking-tight">{expense.merchant ?? "Expense"}</h1>
+    <main className="space-y-6">
+      <div className="space-y-3">
+        <Link href="/expenses" className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-muted hover:text-ink">
+          <ArrowLeft aria-hidden="true" className="size-4" />
+          Expenses
+        </Link>
+        <PageHeader title={expense.merchant ?? "Expense"} description={`${formatMoney(expense.amount_minor, expense.currency)} on ${formatDate(expense.transaction_date)}`} />
+      </div>
 
       {expense.status === "pending_review" && (
-        <div className="rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <p className="font-medium">Needs your review</p>
-          {expense.review_reasons.length > 0 && (
-            <ul className="mt-1 list-disc pl-5">
+        <Alert tone="warning" title="Needs your review">
+          {expense.review_reasons.length > 0 ? (
+            <ul className="list-disc pl-4">
               {expense.review_reasons.map((r) => (
                 <li key={r}>{REVIEW_REASONS[r] ?? r}</li>
               ))}
             </ul>
+          ) : (
+            "Check the details, then confirm."
           )}
-        </div>
+        </Alert>
       )}
 
-      <div className="grid gap-6 md:grid-cols-2">
-        <ExpenseEditor expense={expense} categories={categories} apiUrl={API} />
-        <div className="space-y-4">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Details" />
+          <ExpenseEditor expense={expense} categories={categories} apiUrl={API} />
+        </Card>
+        <div className="space-y-6">
           {expense.receipt_id ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={`${API}/receipts/${expense.receipt_id}/file`}
-              alt="Receipt"
-              className="max-h-[28rem] w-full rounded-md border border-stone-200 bg-white object-contain"
-            />
+            <Card>
+              <CardHeader title="Receipt" />
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`${API}/receipts/${expense.receipt_id}/file`} alt="Receipt" className="max-h-[32rem] w-full object-contain p-5" />
+            </Card>
           ) : (
-            <p className="rounded-md border border-dashed border-stone-300 px-4 py-8 text-center text-sm text-stone-600">No receipt attached</p>
+            <EmptyState icon={Receipt} title="No receipt attached">
+              This expense was added without a photo.
+            </EmptyState>
           )}
           {expense.items.length > 0 && (
-            <table className="w-full text-sm">
-              <thead className="text-left text-stone-600">
-                <tr>
-                  <th className="py-1 font-medium">Item</th>
-                  <th className="py-1 text-right font-medium">Qty</th>
-                  <th className="py-1 text-right font-medium">Total</th>
+            <Table>
+              <thead>
+                <tr className="border-b">
+                  <TH>Item</TH>
+                  <TH className="text-right">Qty</TH>
+                  <TH className="text-right">Total</TH>
                 </tr>
               </thead>
               <tbody>
                 {expense.items.map((i, n) => (
-                  <tr key={n} className="border-t border-stone-200">
-                    <td className="py-1">{i.description}</td>
-                    <td className="py-1 text-right tabular-nums">{i.quantity}</td>
-                    <td className="py-1 text-right tabular-nums">{formatMoney(i.total_minor, expense.currency)}</td>
+                  <tr key={n} className="border-b last:border-b-0">
+                    <TD>{i.description}</TD>
+                    <TD className="text-right">{i.quantity}</TD>
+                    <TD className="text-right">{formatMoney(i.total_minor, expense.currency)}</TD>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </Table>
           )}
         </div>
       </div>

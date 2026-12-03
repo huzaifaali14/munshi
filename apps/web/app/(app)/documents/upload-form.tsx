@@ -3,13 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { API_URL } from "../../../lib/client";
-import { Notice } from "../../../components/forms";
-import { primaryBtn } from "../../../lib/styles";
+import { useCloseDialog } from "../../../components/dialog";
+import { FormActions } from "../../../components/forms";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 
 export function UploadForm() {
   const router = useRouter();
+  const close = useCloseDialog();
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +34,7 @@ export function UploadForm() {
       else if (res.status === 429) setError("Too many uploads. Please wait a moment.");
       else if (!res.ok) setError("Upload failed. Please try again.");
       else {
-        if (input.current) input.current.value = "";
+        close();
         router.refresh();
       }
     } catch {
@@ -43,12 +44,15 @@ export function UploadForm() {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-wrap items-center gap-3 rounded-md border border-stone-200 bg-white p-4">
-      <input ref={input} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="text-sm" aria-label="Document file" />
-      <button className={primaryBtn} disabled={busy}>
-        {busy ? "Uploading…" : "Upload"}
-      </button>
-      {error && <Notice kind="error">{error}</Notice>}
+    <form onSubmit={submit} className="grid gap-4">
+      <input
+        ref={input}
+        type="file"
+        accept="application/pdf,image/jpeg,image/png,image/webp"
+        aria-label="Document file"
+        className="w-full rounded-md border border-dashed border-control bg-surface-subtle p-3 text-sm text-ink-muted file:mr-3 file:h-control-sm file:cursor-pointer file:rounded-md file:border file:border-control file:bg-surface file:px-2 file:text-[13px] file:font-medium file:text-ink"
+      />
+      <FormActions submit={busy ? "Uploading…" : "Upload"} disabled={busy} error={error} />
     </form>
   );
 }

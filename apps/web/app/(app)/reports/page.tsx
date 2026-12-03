@@ -1,8 +1,9 @@
+import { Download, ScrollText } from "lucide-react";
 import { categoriesReportSchema, expenseSchema, formatMoney, incomeSchema, pageSchema, summaryReportSchema } from "@munshi/contracts";
 import { PrintButton } from "../../../components/print-button";
-import { apiGet } from "../../../lib/api";
+import { Alert, Button, EmptyState, Input, PageHeader, TD, TH, Table, buttonCls } from "../../../components/ui";
+import { API, apiGet } from "../../../lib/api";
 import { formatDate } from "../../../lib/format";
-import { inputCls, primaryBtn } from "../../../lib/styles";
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -29,47 +30,52 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   return (
     <main className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Statement, {title}</h1>
-          <p className="text-sm text-stone-600">
-            {formatDate(from)} to {formatDate(to)}. Posted records only; each currency is shown on its own.
-          </p>
+      <PageHeader
+        title={`Statement, ${title}`}
+        description={`${formatDate(from)} to ${formatDate(to)}. Posted records only; each currency is shown on its own.`}
+        actions={
+          <>
+            <a href={`${API}/reports/export.csv?${range}`} className={buttonCls()}>
+              <Download aria-hidden="true" />
+              Export CSV
+            </a>
+            <PrintButton />
+          </>
+        }
+      />
+      <form method="get" className="flex items-center gap-2 print:hidden">
+        <div className="w-48">
+          <Input type="month" name="month" defaultValue={month} aria-label="Month" />
         </div>
-        <form method="get" className="flex flex-wrap items-center gap-2 print:hidden">
-          <input type="month" name="month" defaultValue={month} className={`${inputCls} w-auto`} aria-label="Month" />
-          <button className={primaryBtn}>Show</button>
-          <a href={`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v1"}/reports/export.csv?${range}`} className="rounded-md border border-stone-300 px-3 py-2 text-sm whitespace-nowrap hover:bg-stone-100">
-            CSV
-          </a>
-          <PrintButton />
-        </form>
-      </div>
+        <Button type="submit">Show</Button>
+      </form>
 
       {summary.pending_review_count > 0 && (
-        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {summary.pending_review_count} receipt{summary.pending_review_count === 1 ? "" : "s"} in this month still need review and are not counted.
-        </p>
+        <Alert tone="warning" title={`${summary.pending_review_count} receipt${summary.pending_review_count === 1 ? "" : "s"} in this month still need${summary.pending_review_count === 1 ? "s" : ""} review`}>
+          Not counted in this statement.
+        </Alert>
       )}
 
       {summary.currencies.length === 0 ? (
-        <p className="rounded-md border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-600">No posted records in {title}.</p>
+        <EmptyState icon={ScrollText} title={`No posted records in ${title}`}>
+          Choose another month, or add income and expenses.
+        </EmptyState>
       ) : (
         <>
-          <section aria-label="Totals" className="grid gap-3 sm:grid-cols-2">
+          <section aria-label="Totals" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {summary.currencies.map((c) => (
-              <div key={c.currency} className="rounded-md border border-stone-200 bg-white p-4 break-inside-avoid">
-                <p className="text-sm font-medium text-stone-600">{c.currency}</p>
-                <dl className="mt-2 space-y-1 text-sm">
+              <div key={c.currency} className="break-inside-avoid rounded-lg border bg-surface px-5 py-4">
+                <p className="font-semibold">{c.currency}</p>
+                <dl className="mt-2 space-y-1.5">
                   {[
                     ["Income", c.income_minor],
                     ["Expenses", c.expense_minor],
                     ["Refunds", c.refund_minor],
                     ["Net spending", c.net_expense_minor],
                     ["Net cash flow", c.net_flow_minor],
-                  ].map(([label, value]) => (
-                    <div key={label as string} className="flex justify-between">
-                      <dt>{label}</dt>
+                  ].map(([label, value], n) => (
+                    <div key={label as string} className={`flex justify-between gap-3 ${n === 4 ? "border-t pt-1.5 font-semibold" : ""}`}>
+                      <dt className={n === 4 ? "" : "text-ink-muted"}>{label}</dt>
                       <dd className="tabular-nums">{formatMoney(value as number, c.currency)}</dd>
                     </div>
                   ))}
@@ -79,38 +85,38 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           </section>
 
           {categories.items.length > 0 && (
-            <section aria-label="Spending by category" className="break-inside-avoid">
-              <h2 className="mb-2 text-lg font-semibold tracking-tight">Spending by category</h2>
-              <table className="w-full text-sm">
+            <section aria-label="Spending by category" className="break-inside-avoid space-y-3">
+              <h2 className="text-base font-semibold tracking-[-0.01em]">Spending by category</h2>
+              <Table>
                 <thead>
-                  <tr className="border-b border-stone-300 text-left text-stone-600">
-                    <th className="py-1.5 font-medium">Category</th>
-                    <th className="py-1.5 font-medium">Records</th>
-                    <th className="py-1.5 text-right font-medium">Net spend</th>
+                  <tr className="border-b">
+                    <TH>Category</TH>
+                    <TH className="text-right">Records</TH>
+                    <TH className="text-right">Net spend</TH>
                   </tr>
                 </thead>
                 <tbody>
                   {categories.items.map((c) => (
-                    <tr key={`${c.category?.id ?? "none"}-${c.currency}`} className="border-b border-stone-100">
-                      <td className="py-1.5">{c.category?.name ?? "Uncategorized"}</td>
-                      <td className="py-1.5 tabular-nums">{c.transaction_count}</td>
-                      <td className="py-1.5 text-right tabular-nums">{formatMoney(c.total_minor, c.currency)}</td>
+                    <tr key={`${c.category?.id ?? "none"}-${c.currency}`} className="border-b last:border-b-0">
+                      <TD>{c.category?.name ?? "Uncategorized"}</TD>
+                      <TD className="text-right">{c.transaction_count}</TD>
+                      <TD className="text-right">{formatMoney(c.total_minor, c.currency)}</TD>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </Table>
             </section>
           )}
 
-          <section aria-label="Transactions">
-            <h2 className="mb-2 text-lg font-semibold tracking-tight">Transactions</h2>
-            <table className="w-full text-sm">
+          <section aria-label="Transactions" className="space-y-3">
+            <h2 className="text-base font-semibold tracking-[-0.01em]">Transactions</h2>
+            <Table>
               <thead>
-                <tr className="border-b border-stone-300 text-left text-stone-600">
-                  <th className="py-1.5 font-medium">Date</th>
-                  <th className="py-1.5 font-medium">Description</th>
-                  <th className="py-1.5 font-medium">Category</th>
-                  <th className="py-1.5 text-right font-medium">Amount</th>
+                <tr className="border-b">
+                  <TH>Date</TH>
+                  <TH>Description</TH>
+                  <TH>Category</TH>
+                  <TH className="text-right">Amount</TH>
                 </tr>
               </thead>
               <tbody>
@@ -120,18 +126,16 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                 ]
                   .sort((a, b) => a.date.localeCompare(b.date))
                   .map((t) => (
-                    <tr key={t.id} className="border-b border-stone-100 break-inside-avoid">
-                      <td className="py-1.5 whitespace-nowrap">{formatDate(t.date)}</td>
-                      <td className="py-1.5">{t.name}</td>
-                      <td className="py-1.5">{t.category ?? "Uncategorized"}</td>
-                      <td className="py-1.5 text-right tabular-nums">{t.text}</td>
+                    <tr key={t.id} className="break-inside-avoid border-b last:border-b-0">
+                      <TD className="whitespace-nowrap text-ink-muted">{formatDate(t.date)}</TD>
+                      <TD>{t.name}</TD>
+                      <TD className="text-ink-muted">{t.category ?? "Uncategorized"}</TD>
+                      <TD className="text-right whitespace-nowrap">{t.text}</TD>
                     </tr>
                   ))}
               </tbody>
-            </table>
-            {(expenses.next_cursor || income.next_cursor) && (
-              <p className="mt-2 text-sm text-stone-600">Showing the first 100 of each. Use CSV for the complete list.</p>
-            )}
+            </Table>
+            {(expenses.next_cursor || income.next_cursor) && <p className="text-ink-muted">Showing the first 100 of each. Export CSV for the complete list.</p>}
           </section>
         </>
       )}

@@ -1,6 +1,9 @@
+import { FileText, Upload } from "lucide-react";
 import { documentListSchema } from "@munshi/contracts";
 import { apiGet } from "../../../lib/api";
-import { inputCls, primaryBtn } from "../../../lib/styles";
+import { FormDialog } from "../../../components/dialog";
+import { SearchBar } from "../../../components/search-bar";
+import { EmptyState, List, PageHeader } from "../../../components/ui";
 import { DocumentRow } from "./document-row";
 import { UploadForm } from "./upload-form";
 
@@ -9,25 +12,29 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   const docs = await apiGet(`/documents${q ? `?q=${encodeURIComponent(q)}` : ""}`, documentListSchema);
 
   return (
-    <main className="space-y-5">
-      <h1 className="text-2xl font-semibold tracking-tight">Documents</h1>
-      <UploadForm />
-      <form method="get" className="flex gap-2">
-        <input name="q" defaultValue={q} placeholder="Search documents" className={inputCls} />
-        <button className={primaryBtn}>Search</button>
-      </form>
+    <main className="space-y-6">
+      <PageHeader
+        title="Documents"
+        description="Private to you. Ask for one on WhatsApp and Munshi sends it back."
+        actions={
+          <FormDialog label="Upload" title="Upload document" description="PDF, JPEG, PNG or WebP, up to 10 MB." icon={<Upload aria-hidden="true" />}>
+            <UploadForm />
+          </FormDialog>
+        }
+      />
+      <SearchBar q={q} placeholder="Search documents" />
       {docs.length === 0 ? (
-        <p className="rounded-md border border-dashed border-stone-300 px-4 py-10 text-center text-sm text-stone-600">
-          {q ? "No documents match." : "No documents yet. Upload a PDF or image above. Files are private to you."}
-        </p>
+        <EmptyState icon={FileText} title={q ? "No matching documents" : "No documents yet"}>
+          {q ? "Try another word." : "Upload a PDF or image, or send one to Munshi on WhatsApp."}
+        </EmptyState>
       ) : (
-        <ul className="divide-y divide-stone-200 rounded-md border border-stone-200 bg-white">
+        <List>
           {docs.map((d) => (
             <li key={d.id}>
               <DocumentRow doc={d} />
             </li>
           ))}
-        </ul>
+        </List>
       )}
     </main>
   );

@@ -3,10 +3,13 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { linkCodeSchema, type LinkCode, type WhatsappStatus } from "@munshi/contracts";
+import { useConfirm } from "../../../components/dialog";
+import { Badge, Button, Card, CardHeader, ErrorText } from "../../../components/ui";
 import { api } from "../../../lib/client";
 
 export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; apiUrl: string }) {
   const router = useRouter();
+  const ask = useConfirm();
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState<LinkCode | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +39,7 @@ export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; api
   }
 
   async function unlink() {
-    if (!window.confirm("Unlink WhatsApp? Munshi will stop recognizing your number.")) return;
+    if (!(await ask({ title: "Unlink WhatsApp?", body: "Munshi will stop recognizing your number.", confirmLabel: "Unlink" }))) return;
     setBusy(true);
     try {
       const res = await fetch(`${apiUrl}/whatsapp/link`, { method: "DELETE", credentials: "include" });
@@ -51,46 +54,45 @@ export function WhatsappCard({ initial, apiUrl }: { initial: WhatsappStatus; api
   }
 
   return (
-    <section className="space-y-3 rounded-md border border-stone-200 bg-white p-5">
-      <h2 className="font-medium">WhatsApp</h2>
-      {initial.linked ? (
-        <>
-          <p className="text-sm text-emerald-800">Linked. Send receipts, notes and reminders to Munshi on WhatsApp.</p>
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              className="mt-0.5 h-4 w-4"
-              checked={initial.reminder_templates}
-              disabled={busy}
-              onChange={(e) => void setConsent(e.target.checked)}
-            />
-            <span>
-              Send reminders even when I haven&apos;t messaged in the last 24 hours. WhatsApp only allows this with a pre-approved template message, so it needs your OK.
-            </span>
-          </label>
-          <button onClick={unlink} disabled={busy} className="rounded-md border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
-            Unlink
-          </button>
-        </>
-      ) : code ? (
-        <div className="space-y-2 text-sm">
-          <p>
-            Send this code to {code.business_number ? <strong>{code.business_number}</strong> : "Munshi"} on WhatsApp within {Math.round(code.expires_in_seconds / 60)} minutes:
-          </p>
-          <p className="w-fit rounded-md bg-stone-100 px-4 py-2 font-mono text-xl tracking-widest">{code.code}</p>
-          <button onClick={() => router.refresh()} className="text-stone-600 underline">
-            I sent it
-          </button>
-        </div>
-      ) : (
-        <>
-          <p className="text-sm text-stone-600">Link your WhatsApp number so Munshi knows messages are from you.</p>
-          <button onClick={generate} disabled={busy} className="rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-700 disabled:opacity-50">
+    <Card>
+      <CardHeader
+        title="WhatsApp"
+        description={initial.linked ? "Send receipts, notes and reminders to Munshi on WhatsApp." : "Link your WhatsApp number so Munshi knows messages are from you."}
+        action={
+          <Badge tone={initial.linked ? "success" : "neutral"} dot>
+            {initial.linked ? "Linked" : "Not linked"}
+          </Badge>
+        }
+      />
+      <div className="space-y-4 px-5 py-4">
+        {initial.linked ? (
+          <>
+            <label className="flex items-start gap-2.5">
+              <input type="checkbox" className="mt-0.5 size-4 flex-none" checked={initial.reminder_templates} disabled={busy} onChange={(e) => void setConsent(e.target.checked)} />
+              <span>
+                Send reminders even when I haven&apos;t messaged in the last 24 hours
+                <span className="mt-0.5 block text-[13px] text-ink-muted">WhatsApp only allows this with a pre-approved template message, so it needs your OK.</span>
+              </span>
+            </label>
+            <Button onClick={unlink} disabled={busy}>
+              Unlink
+            </Button>
+          </>
+        ) : code ? (
+          <>
+            <p>
+              Send this code to {code.business_number ? <strong>{code.business_number}</strong> : "Munshi"} on WhatsApp within {Math.round(code.expires_in_seconds / 60)} minutes:
+            </p>
+            <p className="w-fit rounded-md border bg-surface-subtle px-4 py-2 font-mono text-xl tracking-widest">{code.code}</p>
+            <Button onClick={() => router.refresh()}>I sent it</Button>
+          </>
+        ) : (
+          <Button variant="primary" onClick={generate} disabled={busy}>
             Get link code
-          </button>
-        </>
-      )}
-      {error && <p className="text-sm text-red-700">{error}</p>}
-    </section>
+          </Button>
+        )}
+        {error && <ErrorText>{error}</ErrorText>}
+      </div>
+    </Card>
   );
 }

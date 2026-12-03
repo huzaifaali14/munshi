@@ -1,11 +1,13 @@
 "use client";
 
-import { ghostBtn } from "../lib/styles";
+import { Printer } from "lucide-react";
+import { Button } from "./ui";
 
 export function PrintButton() {
   return (
-    <button type="button" className={`${ghostBtn} whitespace-nowrap print:hidden`} onClick={() => window.print()}>
-      Print or save as PDF
-    </button>
+    <Button onClick={() => window.print()}>
+      <Printer aria-hidden="true" />
+      Print or save PDF
+    </Button>
   );
 }

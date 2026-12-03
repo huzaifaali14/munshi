@@ -1,4 +1,7 @@
+import { PiggyBank, Target } from "lucide-react";
 import { authUserSchema, budgetListSchema, categoryListSchema, formatMoney, savingsGoalListSchema } from "@munshi/contracts";
+import { FormDialog } from "../../../components/dialog";
+import { EmptyState, PageHeader, Progress, SectionHeader } from "../../../components/ui";
 import { apiGet } from "../../../lib/api";
 import { formatDate } from "../../../lib/format";
 import { BudgetForm, BudgetRowActions, GoalForm, GoalRow } from "./budget-parts";
@@ -12,38 +15,46 @@ export default async function BudgetsPage() {
   ]);
 
   return (
-    <main className="space-y-8">
-      <section className="space-y-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Budgets</h1>
-        <p className="text-sm text-stone-600">Spending counts posted expenses minus refunds in the budget&apos;s category and currency. Expenses awaiting review aren&apos;t included.</p>
-        <BudgetForm categories={categories} defaultCurrency={me.default_currency} />
+    <main className="space-y-10">
+      <section className="space-y-6">
+        <PageHeader
+          title="Budgets"
+          description="Counts posted expenses minus refunds, in the budget's category and currency. Expenses awaiting review aren't included."
+          actions={
+            <FormDialog label="Add budget" title="Add budget">
+              <BudgetForm categories={categories} defaultCurrency={me.default_currency} />
+            </FormDialog>
+          }
+        />
         {budgets.length === 0 ? (
-          <p className="text-sm text-stone-500">No budgets yet.</p>
+          <EmptyState icon={PiggyBank} title="No budgets yet">
+            Add one to see how much of it you have left.
+          </EmptyState>
         ) : (
-          <ul className="space-y-3">
+          <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {budgets.map((b) => {
               const over = b.utilization > 1;
               return (
-                <li key={b.id} className="rounded-md border border-stone-200 bg-white p-4">
+                <li key={b.id} className="space-y-3 rounded-lg border bg-surface px-5 py-4">
                   <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="font-medium">{b.category.name}</p>
-                      <p className="text-sm text-stone-600">
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{b.category.name}</p>
+                      <p className="text-[13px] text-ink-muted">
                         {formatDate(b.period_start)} – {formatDate(b.period_end)}
                       </p>
                     </div>
-                    <BudgetRowActions id={b.id} />
+                    <BudgetRowActions id={b.id} name={b.category.name} />
                   </div>
-                  <div className="mt-3 flex justify-between text-sm">
-                    <span className="tabular-nums">
-                      {formatMoney(b.spent_minor, b.currency)} of {formatMoney(b.limit_minor, b.currency)}
-                    </span>
-                    <span className={over ? "font-medium text-red-700" : "text-stone-600"}>
-                      {over ? `Over by ${formatMoney(-b.remaining_minor, b.currency)}` : `${formatMoney(b.remaining_minor, b.currency)} left`}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-2 rounded bg-stone-100" role="progressbar" aria-valuenow={Math.round(b.utilization * 100)} aria-valuemin={0} aria-valuemax={100} aria-label={`${b.category.name} budget used`}>
-                    <div className={`h-2 rounded ${over ? "bg-red-600" : "bg-[#2a78d6]"}`} style={{ width: `${Math.min(100, Math.max(1, b.utilization * 100))}%` }} />
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap justify-between gap-x-3">
+                      <span className="tabular-nums">
+                        {formatMoney(b.spent_minor, b.currency)} <span className="text-ink-muted">of {formatMoney(b.limit_minor, b.currency)}</span>
+                      </span>
+                      <span className={`tabular-nums ${over ? "font-medium text-danger" : "text-ink-muted"}`}>
+                        {over ? `Over by ${formatMoney(-b.remaining_minor, b.currency)}` : `${formatMoney(b.remaining_minor, b.currency)} left`}
+                      </span>
+                    </div>
+                    <Progress value={b.utilization} over={over} label={`${b.category.name} budget used`} />
                   </div>
                 </li>
               );
@@ -53,13 +64,21 @@ export default async function BudgetsPage() {
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">Savings goals</h2>
-        <p className="text-sm text-stone-600">Goals track what you set aside. Munshi never holds or moves your money.</p>
-        <GoalForm defaultCurrency={me.default_currency} />
+        <SectionHeader
+          title="Savings goals"
+          description="Goals track what you set aside. Munshi never holds or moves your money."
+          actions={
+            <FormDialog label="Add goal" title="Add savings goal" variant="secondary">
+              <GoalForm defaultCurrency={me.default_currency} />
+            </FormDialog>
+          }
+        />
         {goals.length === 0 ? (
-          <p className="text-sm text-stone-500">No savings goals yet.</p>
+          <EmptyState icon={Target} title="No savings goals yet">
+            Add one, like an emergency fund, and record what you put aside.
+          </EmptyState>
         ) : (
-          <ul className="space-y-3">
+          <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {goals.map((g) => (
               <GoalRow key={g.id} goal={g} />
             ))}

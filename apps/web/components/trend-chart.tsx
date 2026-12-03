@@ -1,7 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { CURRENCY_EXPONENTS, formatMoney } from "@munshi/contracts";
+import { Button } from "./ui";
 
 export interface TrendPoint {
   month: string; // YYYY-MM
@@ -28,23 +29,21 @@ function niceMax(value: number): number {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
 }
 
-// Colors are categorical slots 1 and 2 of the validated reference palette; text uses ink tokens, never series colors.
-const css = `
-.trend-root{--surface:#fcfcfb;--ink:#0b0b0b;--ink-2:#52514e;--muted:#898781;--grid:#e1e0d9;--base:#c3c2b7;--income:#2a78d6;--spend:#eb6834;--ring:rgba(11,11,11,.10)}
-/* The app is light-only today; dark values are ready for when it gains a theme switch (data-theme="dark"). */
-:root[data-theme="dark"] .trend-root{--surface:#1a1a19;--ink:#f0efec;--ink-2:#c3c2b7;--grid:#2c2c2a;--base:#383835;--income:#3987e5;--spend:#d95926;--ring:rgba(255,255,255,.10)}
-.trend-root{background:var(--surface);color:var(--ink);border:1px solid var(--ring);border-radius:8px;padding:16px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
-.trend-root .hit{fill:transparent}.trend-root .bars:hover .hit,.trend-root .bars:focus .hit{fill:var(--grid);opacity:.5}
-.trend-root .bars:focus{outline:none}
-@media (forced-colors: active){.trend-root rect.bar{stroke:CanvasText;fill:Canvas}}
-`;
-
 export function TrendChart({ currency, points }: { currency: string; points: TrendPoint[] }) {
   const titleId = useId();
   const [active, setActive] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
 
-  const W = 640;
+  // Drawn at the container's real width, so labels keep their size on phones and wide screens.
+  const box = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(640);
+  useEffect(() => {
+    if (!box.current) return;
+    const observer = new ResizeObserver(([entry]) => setW(Math.max(240, Math.round(entry!.contentRect.width))));
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [asTable]);
+
   const H = 240;
   const pad = { l: 44, r: 8, t: 8, b: 26 };
   const innerW = W - pad.l - pad.r;
@@ -57,42 +56,37 @@ export function TrendChart({ currency, points }: { currency: string; points: Tre
   const hovered = active != null ? points[active] : null;
 
   return (
-    <figure className="trend-root" aria-labelledby={titleId}>
-      <style>{css}</style>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <figcaption id={titleId} style={{ fontSize: 14, fontWeight: 600 }}>
-          Income and spending by month ({currency})
+    <figure className="rounded-lg border bg-surface p-5" aria-labelledby={titleId}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <figcaption id={titleId} className="text-base font-semibold tracking-[-0.01em]">
+          Income and spending by month <span className="font-normal text-ink-subtle">{currency}</span>
         </figcaption>
-        <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 12, color: "var(--ink-2)" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <i style={{ width: 10, height: 10, borderRadius: 2, background: "var(--income)", display: "inline-block" }} /> Income
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <i className="size-2.5 rounded-[2px] bg-chart-income" /> Income
           </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <i style={{ width: 10, height: 10, borderRadius: 2, background: "var(--spend)", display: "inline-block" }} /> Spent (net of refunds)
+          <span className="inline-flex items-center gap-1.5">
+            <i className="size-2.5 rounded-[2px] bg-chart-spend" /> Spent (net of refunds)
           </span>
-          <button
-            type="button"
-            onClick={() => setAsTable(!asTable)}
-            style={{ border: "1px solid var(--ring)", borderRadius: 6, padding: "2px 8px", background: "transparent", color: "var(--ink)", fontSize: 12, cursor: "pointer" }}
-          >
+          <Button size="sm" onClick={() => setAsTable(!asTable)}>
             {asTable ? "Show chart" : "Show table"}
-          </button>
+          </Button>
         </div>
       </div>
 
       {asTable ? (
-        <table style={{ width: "100%", marginTop: 12, fontSize: 13, borderCollapse: "collapse" }}>
-          <thead style={{ color: "var(--ink-2)", textAlign: "right" }}>
+        <table className="mt-4 w-full border-collapse text-sm">
+          <thead className="text-right text-xs text-ink-muted">
             <tr>
-              <th style={{ textAlign: "left", fontWeight: 500, padding: "4px 0" }}>Month</th>
-              <th style={{ fontWeight: 500 }}>Income</th>
-              <th style={{ fontWeight: 500 }}>Spent</th>
+              <th className="py-2 text-left font-medium">Month</th>
+              <th className="font-medium">Income</th>
+              <th className="font-medium">Spent</th>
             </tr>
           </thead>
           <tbody>
             {points.map((p) => (
-              <tr key={p.month} style={{ borderTop: "1px solid var(--grid)", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                <td style={{ textAlign: "left", padding: "4px 0" }}>
+              <tr key={p.month} className="border-t text-right tabular-nums">
+                <td className="py-2 text-left">
                   {monthLabel(p.month)} {p.month.slice(0, 4)}
                 </td>
                 <td>{formatMoney(p.income_minor, currency)}</td>
@@ -102,12 +96,12 @@ export function TrendChart({ currency, points }: { currency: string; points: Tre
           </tbody>
         </table>
       ) : (
-        <div style={{ position: "relative", marginTop: 8 }}>
-          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Income and spending by month in ${currency}`} style={{ width: "100%", height: "auto", display: "block" }}>
+        <div ref={box} className="relative mt-4">
+          <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Income and spending by month in ${currency}`} className="block h-auto w-full">
             {ticks.map((t) => (
               <g key={t}>
-                <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? "var(--base)" : "var(--grid)"} strokeWidth={1} />
-                <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" fontSize={11} fill="var(--muted)">
+                <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} className={t === 0 ? "stroke-control" : "stroke-line"} strokeWidth={1} />
+                <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" fontSize={11} className="fill-ink-subtle">
                   {short(t, currency)}
                 </text>
               </g>
@@ -115,13 +109,13 @@ export function TrendChart({ currency, points }: { currency: string; points: Tre
             {points.map((p, i) => {
               const cx = pad.l + slot * i + slot / 2;
               const bars = [
-                { v: p.income_minor, x: cx - barW - 1, fill: "var(--income)" },
-                { v: p.net_expense_minor, x: cx + 1, fill: "var(--spend)" },
+                { v: p.income_minor, x: cx - barW - 1, cls: "fill-chart-income" },
+                { v: p.net_expense_minor, x: cx + 1, cls: "fill-chart-spend" },
               ];
               return (
                 <g
                   key={p.month}
-                  className="bars"
+                  className="group outline-none"
                   tabIndex={0}
                   onMouseEnter={() => setActive(i)}
                   onMouseLeave={() => setActive(null)}
@@ -129,19 +123,18 @@ export function TrendChart({ currency, points }: { currency: string; points: Tre
                   onBlur={() => setActive(null)}
                   aria-label={`${monthLabel(p.month)}: income ${formatMoney(p.income_minor, currency)}, spent ${formatMoney(p.net_expense_minor, currency)}`}
                 >
-                  <rect className="hit" x={cx - slot / 2} y={pad.t} width={slot} height={innerH} />
+                  <rect className="fill-surface-hover opacity-0 group-hover:opacity-60 group-focus:opacity-60" x={cx - slot / 2} y={pad.t} width={slot} height={innerH} />
                   {bars.map((b, k) =>
                     b.v > 0 ? (
                       <path
                         key={k}
-                        className="bar"
-                        fill={b.fill}
+                        className={`${b.cls} forced-colors:fill-[CanvasText]`}
                         // 4px rounded data end, square at the baseline
                         d={`M${b.x},${y(0)} V${y(b.v) + 4} Q${b.x},${y(b.v)} ${b.x + 4},${y(b.v)} H${b.x + barW - 4} Q${b.x + barW},${y(b.v)} ${b.x + barW},${y(b.v) + 4} V${y(0)} Z`}
                       />
                     ) : null,
                   )}
-                  <text x={cx} y={H - 8} textAnchor="middle" fontSize={11} fill="var(--muted)">
+                  <text x={cx} y={H - 8} textAnchor="middle" fontSize={11} className="fill-ink-subtle">
                     {monthLabel(p.month)}
                   </text>
                 </g>
@@ -151,26 +144,17 @@ export function TrendChart({ currency, points }: { currency: string; points: Tre
           {hovered && (
             <div
               role="status"
+              className="pointer-events-none absolute top-0 rounded-md border bg-surface px-3 py-2 text-xs whitespace-nowrap shadow-overlay"
               style={{
-                position: "absolute",
-                top: 0,
                 left: `${((pad.l + slot * (active! + 0.5)) / W) * 100}%`,
-                transform: `translateX(${active! > points.length / 2 ? "-105%" : "5%"})`,
-                background: "var(--surface)",
-                border: "1px solid var(--ring)",
-                borderRadius: 6,
-                padding: "6px 10px",
-                fontSize: 12,
-                pointerEvents: "none",
-                boxShadow: "0 2px 8px rgba(0,0,0,.12)",
-                whiteSpace: "nowrap",
+                transform: `translateX(${active! >= points.length / 2 ? "-105%" : "5%"})`,
               }}
             >
-              <div style={{ fontWeight: 600 }}>
+              <div className="font-semibold">
                 {monthLabel(hovered.month)} {hovered.month.slice(0, 4)}
               </div>
-              <div style={{ color: "var(--ink-2)" }}>Income {formatMoney(hovered.income_minor, currency)}</div>
-              <div style={{ color: "var(--ink-2)" }}>Spent {formatMoney(hovered.net_expense_minor, currency)}</div>
+              <div className="text-ink-muted tabular-nums">Income {formatMoney(hovered.income_minor, currency)}</div>
+              <div className="text-ink-muted tabular-nums">Spent {formatMoney(hovered.net_expense_minor, currency)}</div>
             </div>
           )}
         </div>

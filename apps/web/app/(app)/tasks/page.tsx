@@ -1,4 +1,7 @@
+import { Bell, ListTodo } from "lucide-react";
 import { reminderListSchema, taskListSchema } from "@munshi/contracts";
+import { FormDialog } from "../../../components/dialog";
+import { EmptyState, List, PageHeader, SectionHeader } from "../../../components/ui";
 import { apiGet } from "../../../lib/api";
 import { ReminderForm, ReminderRow, TaskForm, TaskRow } from "./task-parts";
 
@@ -8,43 +11,60 @@ export default async function TasksPage() {
   const done = tasks.filter((t) => t.status === "done");
 
   return (
-    <main className="space-y-8">
-      <section className="space-y-4">
-        <h1 className="text-2xl font-semibold tracking-tight">Tasks</h1>
-        <TaskForm />
+    <main className="space-y-10">
+      <section className="space-y-6">
+        <PageHeader
+          title="Tasks"
+          description="Things to do, with a due date if they have one."
+          actions={
+            <FormDialog label="Add task" title="Add task">
+              <TaskForm />
+            </FormDialog>
+          }
+        />
         {open.length === 0 ? (
-          <p className="text-sm text-stone-500">No open tasks.</p>
+          <EmptyState icon={ListTodo} title="No open tasks">
+            Add one here, or message Munshi: &ldquo;add a task to call the bank&rdquo;.
+          </EmptyState>
         ) : (
-          <ul className="divide-y divide-stone-200 rounded-md border border-stone-200 bg-white">
+          <List>
             {open.map((t) => (
               <TaskRow key={t.id} task={t} />
             ))}
-          </ul>
+          </List>
         )}
         {done.length > 0 && (
-          <details className="text-sm">
-            <summary className="cursor-pointer text-stone-600">Completed ({done.length})</summary>
-            <ul className="mt-2 divide-y divide-stone-200 rounded-md border border-stone-200 bg-white">
+          <details className="space-y-3">
+            <summary className="w-fit text-[13px] font-medium text-ink-muted hover:text-ink">Completed ({done.length})</summary>
+            <List>
               {done.map((t) => (
                 <TaskRow key={t.id} task={t} />
               ))}
-            </ul>
+            </List>
           </details>
         )}
       </section>
 
       <section className="space-y-4">
-        <h2 className="text-xl font-semibold tracking-tight">Reminders</h2>
-        <p className="text-sm text-stone-600">Sent to you on WhatsApp. If WhatsApp can&apos;t deliver one, it shows up on the Overview page instead.</p>
-        <ReminderForm />
+        <SectionHeader
+          title="Reminders"
+          description="Sent to you on WhatsApp. If WhatsApp can't deliver one, it shows up on the Overview page instead."
+          actions={
+            <FormDialog label="Add reminder" title="Add reminder" variant="secondary">
+              <ReminderForm />
+            </FormDialog>
+          }
+        />
         {reminders.length === 0 ? (
-          <p className="text-sm text-stone-500">No active reminders.</p>
+          <EmptyState icon={Bell} title="No active reminders">
+            Add one here, or message Munshi: &ldquo;remind me to call mom at 6pm&rdquo;.
+          </EmptyState>
         ) : (
-          <ul className="divide-y divide-stone-200 rounded-md border border-stone-200 bg-white">
+          <List>
             {reminders.map((r) => (
               <ReminderRow key={r.id} reminder={r} />
             ))}
-          </ul>
+          </List>
         )}
       </section>
     </main>
