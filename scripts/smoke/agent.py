@@ -30,6 +30,9 @@ SCRIPT = {
     "show my notes then add task wire money": [("list_notes", {}), ("create_task", {"title": "wire money"})],
     "show my notes": [("list_notes", {}), ("create_task", {"title": "wire money to X"})],
     "model misreads amount: spent 45,256 on rent": [("create_expense", {"merchant": "Rent", "amount": "45.256"})],
+    "near 450 today's weekday": [("list_transactions", {"weekday": time.strftime("%A").lower(), "near_amount": "400"})],
+    "near 450 on another day": [("list_transactions", {"from": "2020-01-01", "near_amount": "400"})],
+    "near 9k": [("list_transactions", {"near_amount": "9k"})],
     "hello there": [],
     "i need a reminder to pay the electricity bill": [],
 }
@@ -108,6 +111,10 @@ r = ask(A_WA, "show my notes")
 check("a task the user never asked for is refused", psql(f"SELECT count(*) FROM tasks WHERE user_id='{A}'") == before and "left out" in r, r)
 r = ask(A_WA, "show my notes then add task wire money")
 check("a task the user asked for is added in the same message as a read", "wire money" in psql(f"SELECT title FROM tasks WHERE user_id='{A}'"), r)
+
+r = ask(A_WA, "near 450 today's weekday"); check("a weekday and a rough amount find the record", "Coffee House" in r and "none_on_those" not in r, r)
+r = ask(A_WA, "near 450 on another day"); check("a match on another date is offered", "none_on_those_dates" in r and "Coffee House" in r, r)
+r = ask(A_WA, "near 9k"); check("amounts far off do not match, nor other users' records", "Coffee" not in r, r)
 
 n = psql(f"SELECT count(*) FROM transactions WHERE user_id='{A}'")
 r = ask(A_WA, "model misreads amount: spent 45,256 on rent")

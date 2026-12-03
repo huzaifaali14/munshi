@@ -5,7 +5,7 @@ import { z } from "zod";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
 import { PERIODS, resolvePeriod } from "../../common/period";
-import { addDaysIso } from "../../common/time";
+import { addDaysIso, nearestWeekday, WEEKDAYS, weekdayOf, type Weekday } from "../../common/time";
 import type { ToolSpec } from "../ai/agent-chat";
 import { currencyOf } from "../ai/rule-router";
 import { AnalyticsService } from "../finance/analytics.service";
@@ -39,12 +39,14 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "dates are YYYY-MM-DD");
 const limitArg = z.number().int().min(1).max(MAX_ROWS).default(DEFAULT_ROWS);
 const rangeArgs = {
   period: z.enum(PERIODS).optional(),
+  weekday: z.enum(WEEKDAYS).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
 };
 
 const RANGE_PROPS = {
   period: { type: "string", enum: [...PERIODS], description: "A calendar period in the user's time zone. Weeks start on Monday." },
+  weekday: { type: "string", enum: [...WEEKDAYS], description: "A day the user named without a date (\"on wednesday\"). The server works out the date: the most recent one, or the next one for due dates and reminders. Never work it out yourself. For \"wednesday last week\" use from with a date from the calendar." },
   from: { type: "string", description: "Start date YYYY-MM-DD, only for exact dates the user gave. Overrides period." },
   to: { type: "string", description: "End date YYYY-MM-DD, inclusive. If only one of from/to is given, the range is that single day." },
 };
@@ -77,6 +79,9 @@ export const READ_TOOLS: ToolSpec[] = [
       ...RANGE_PROPS,
       merchant: { type: "string", description: "Merchant or payer name contains this." },
       category: { type: "string" },
+      near_amount: { type: "string", description: "A rough amount (\"near 20k\", \"almost 20000\", \"around 500\"), as the user wrote it: \"20k\". Finds amounts within 15%." },
+      min_amount: { type: "string", description: "\"more than 5000\": the number as written." },
+      max_amount: { type: "string", description: "\"less than 1000\": the number as written." },
       status: { type: "string", enum: ["posted", "pending_review", "all"], description: "Default posted. pending_review means awaiting the user's confirmation." },
       order: { type: "string", enum: ["newest", "largest"] },
       limit: LIMIT_PROP,
@@ -96,7 +101,7 @@ export const READ_TOOLS: ToolSpec[] = [
     name: "spending_analytics",
     description:
       "Computed answers about spending and income, always exact. Operations: summary (income/spent/net), category_totals, top_transactions (largest single records), top_merchants, top_items (receipt line items), stats (count/total/average/largest/smallest), report (full period report). " +
-      "params (all optional): period, from, to, type (expense|income), category, merchant, convert_to (ISO currency, also shows totals in it), limit (1-10), rank (total|count). \"Biggest/largest I spent\" = top_transactions with limit 1. \"How much on <category or merchant>\" = stats with category or merchant.",
+      "params (all optional): period, weekday (a day name; the server works out the date), from, to, type (expense|income), category, merchant, convert_to (ISO currency, also shows totals in it), limit (1-10), rank (total|count). \"Biggest/largest I spent\" = top_transactions with limit 1. \"How much on <category or merchant>\" = stats with category or merchant.",
     parameters: obj({ operation: { type: "string", enum: ["summary", "category_totals", "top_transactions", "top_merchants", "top_items", "stats", "report"] }, params: { type: "object" } }, ["operation"]),
   },
   {
@@ -172,7 +177,12 @@ const WRITE_NAMES = new Set(WRITE_TOOLS.map((t) => t.name));
 export const isWriteTool = (name: string) => WRITE_NAMES.has(name);
 
 /** Resolves period/from/to to an inclusive local date range, or null when none was given. */
-function rangeOf(args: { period?: (typeof PERIODS)[number]; from?: string; to?: string }, today: string): { from: string; to: string } | null {
+function rangeOf(args: { period?: (typeof PERIODS)[number]; weekday?: Weekday; from?: string; to?: string }, today: string, direction: "past" | "future" = "past"): { from: string; to: string } | null {
+  if (args.weekday) {
+    // Wins over from/to: a date the model adds next to a weekday is its own guess.
+    const day = nearestWeekday(args.weekday, today, direction);
+    return { from: day, to: day };
+  }
   if (args.from || args.to) {
     const from = args.from ?? args.to!;
     const to = args.to ?? from;
@@ -187,6 +197,16 @@ function rangeOf(args: { period?: (typeof PERIODS)[number]; from?: string; to?: 
 }
 
 class ToolArgError extends Error {}
+
+const NEAR_SHARE = 0.15;
+
+/** "20k" -> 20000. A filter only, so it is compared with the amount in whatever currency each record has. */
+function plainAmount(text: string | undefined): number | null {
+  if (!text) return null;
+  const parsed = parseAmountWithSuffix(text, 2);
+  if (!parsed || parsed.ambiguous || parsed.minor <= 0) throw new ToolArgError(`the amount "${text}" is unreadable; pass only the number`);
+  return parsed.minor / 100;
+}
 
 const TYPE_WORDS: Array<[RegExp, string]> = [
   [/\b(?:id|cnic|nic|identity|passport|licen[cs]e|national)\b/, "id"],
@@ -225,6 +245,8 @@ export class AgentToolsService {
           return this.recentAttachment(ctx);
         case "spending_analytics": {
           const a = z.object({ operation: z.string(), params: z.record(z.unknown()).default({}) }).parse(rawArgs);
+          const day = z.enum(WEEKDAYS).safeParse(a.params.weekday);
+          if (day.success) a.params.from = a.params.to = nearestWeekday(day.data, ctx.today, "past");
           return { content: await this.analytics.answer(ctx.userId, a.operation, a.params) };
         }
         case "convert_currency": {
@@ -332,7 +354,7 @@ export class AgentToolsService {
 
   private async listTasks(ctx: ToolContext, raw: unknown): Promise<ReadResult> {
     const a = z.object({ status: z.enum(["open", "done", "all"]).default("open"), date_field: z.enum(["due", "created"]).default("due"), ...rangeArgs, query: z.string().trim().min(1).optional(), limit: limitArg }).parse(raw);
-    const range = rangeOf(a, ctx.today);
+    const range = rangeOf(a, ctx.today, a.date_field === "due" ? "future" : "past");
     const column = a.date_field === "due" ? "due_at" : "created_at";
     const rows = await withUserScope(this.pool, ctx.userId, async (c) =>
       (
@@ -352,7 +374,7 @@ export class AgentToolsService {
 
   private async listReminders(ctx: ToolContext, raw: unknown): Promise<ReadResult> {
     const a = z.object({ status: z.enum(["active", "completed", "cancelled", "all"]).default("active"), ...rangeArgs, limit: limitArg }).parse(raw);
-    const range = rangeOf(a, ctx.today);
+    const range = rangeOf(a, ctx.today, "future");
     const rows = await withUserScope(this.pool, ctx.userId, async (c) =>
       (
         await c.query<{ title: string; status: string; fires_at: Date; recurrence_rule: string | null }>(
@@ -369,29 +391,44 @@ export class AgentToolsService {
   }
 
   private async listTransactions(ctx: ToolContext, raw: unknown): Promise<ReadResult> {
+    const amountArg = z.union([z.string(), z.number()]).transform(String).optional();
     const a = z
-      .object({ type: z.enum(["expense", "income", "all"]).default("expense"), ...rangeArgs, merchant: z.string().trim().min(1).optional(), category: z.string().trim().min(1).optional(), status: z.enum(["posted", "pending_review", "all"]).default("posted"), order: z.enum(["newest", "largest"]).default("newest"), limit: limitArg })
+      .object({ type: z.enum(["expense", "income", "all"]).default("expense"), ...rangeArgs, merchant: z.string().trim().min(1).optional(), category: z.string().trim().min(1).optional(), near_amount: amountArg, min_amount: amountArg, max_amount: amountArg, status: z.enum(["posted", "pending_review", "all"]).default("posted"), order: z.enum(["newest", "largest"]).default("newest"), limit: limitArg })
       .parse(raw);
     const range = rangeOf(a, ctx.today);
-    const rows = await withUserScope(this.pool, ctx.userId, async (c) =>
-      (
-        await c.query<{ type: string; counterparty: string | null; amount_minor: string; currency: string; occurred_on: string; category: string | null; status: string }>(
-          `SELECT t.type, t.counterparty, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS occurred_on, k.name AS category, t.status
-             FROM transactions t LEFT JOIN categories k ON k.id = t.category_id
-            WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.status <> 'void' AND t.type <> 'refund'
-              AND ($2 = 'all' OR t.type = $2) AND ($3 = 'all' OR t.status = $3)
-              AND ($4::date IS NULL OR t.occurred_on >= $4::date) AND ($5::date IS NULL OR t.occurred_on <= $5::date)
-              AND ($6::text IS NULL OR t.counterparty ILIKE '%' || $6 || '%')
-              AND ($7::text IS NULL OR k.name ILIKE $7)
-            ORDER BY ${a.order === "largest" ? "t.amount_minor DESC, t.occurred_on DESC" : "t.occurred_on DESC, t.created_at DESC"} LIMIT $8`,
-          [ctx.userId, a.type, a.status, range?.from ?? null, range?.to ?? null, a.merchant ?? null, a.category ?? null, a.limit],
-        )
-      ).rows,
-    );
-    return this.pack(
-      rows.map((r) => ({ type: r.type, merchant: r.counterparty ? clip(r.counterparty, 80) : null, amount: formatMoney(Number(r.amount_minor), r.currency), date: r.occurred_on, category: r.category, status: r.status })),
-      a.limit,
-    );
+    const near = plainAmount(a.near_amount);
+    const min = plainAmount(a.min_amount) ?? (near === null ? null : near * (1 - NEAR_SHARE));
+    const max = plainAmount(a.max_amount) ?? (near === null ? null : near * (1 + NEAR_SHARE));
+    const find = (dates: { from: string; to: string } | null, limit: number) =>
+      withUserScope(this.pool, ctx.userId, async (c) =>
+        (
+          await c.query<{ type: string; counterparty: string | null; amount_minor: string; currency: string; occurred_on: string; category: string | null; status: string }>(
+            `SELECT t.type, t.counterparty, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS occurred_on, k.name AS category, t.status
+               FROM transactions t JOIN currencies cur ON cur.code = t.currency LEFT JOIN categories k ON k.id = t.category_id
+              WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.status <> 'void' AND t.type <> 'refund'
+                AND ($2 = 'all' OR t.type = $2) AND ($3 = 'all' OR t.status = $3)
+                AND ($4::date IS NULL OR t.occurred_on >= $4::date) AND ($5::date IS NULL OR t.occurred_on <= $5::date)
+                AND ($6::text IS NULL OR t.counterparty ILIKE '%' || $6 || '%')
+                AND ($7::text IS NULL OR k.name ILIKE $7)
+                AND ($9::numeric IS NULL OR t.amount_minor / power(10::numeric, cur.exponent) >= $9::numeric)
+                AND ($10::numeric IS NULL OR t.amount_minor / power(10::numeric, cur.exponent) <= $10::numeric)
+              ORDER BY ${a.order === "largest" ? "t.amount_minor DESC, t.occurred_on DESC" : "t.occurred_on DESC, t.created_at DESC"} LIMIT $8`,
+            [ctx.userId, a.type, a.status, dates?.from ?? null, dates?.to ?? null, a.merchant ?? null, a.category ?? null, limit, min, max],
+          )
+        ).rows.map((r) => ({ type: r.type, merchant: r.counterparty ? clip(r.counterparty, 80) : null, amount: formatMoney(Number(r.amount_minor), r.currency), date: `${r.occurred_on} (${weekdayOf(r.occurred_on)})`, category: r.category, status: r.status })),
+      );
+    const rows = await find(range, a.limit);
+    // People misremember the day. Nothing on the dates asked for, but a match on others, is worth mentioning.
+    const others = rows.length === 0 && range && (min !== null || max !== null || a.merchant) ? await find(null, 3) : [];
+    return {
+      content: JSON.stringify({
+        ...(range ? { dates_searched: range.from === range.to ? `${range.from} (${weekdayOf(range.from)})` : `${range.from} to ${range.to}` } : {}),
+        count: rows.length,
+        may_have_more: rows.length === a.limit,
+        items: rows,
+        ...(others.length ? { none_on_those_dates_but_found_on_others: others } : {}),
+      }),
+    };
   }
 
   private async listDocuments(ctx: ToolContext, raw: unknown): Promise<ReadResult> {

@@ -66,6 +66,19 @@ export function monthBounds(dateIso: string, back = 0): { from: string; to: stri
   return { from: `${year}-${pad(month)}-01`, to: `${year}-${pad(month)}-${pad(daysInMonth(year, month))}` };
 }
 
+export const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+
+export function weekdayOf(dateIso: string): Weekday {
+  return WEEKDAYS[new Date(`${dateIso}T00:00:00Z`).getUTCDay()]!;
+}
+
+/** The nearest date that is this weekday, today included: looking back ("where did I spend on wednesday") or ahead ("due friday"). */
+export function nearestWeekday(day: Weekday, todayIso: string, direction: "past" | "future"): string {
+  const gap = WEEKDAYS.indexOf(day) - WEEKDAYS.indexOf(weekdayOf(todayIso));
+  return direction === "past" ? addDaysIso(todayIso, -((7 - gap) % 7)) : addDaysIso(todayIso, (gap + 7) % 7);
+}
+
 /** `dateIso` (YYYY-MM-DD) moved by `days` calendar days. */
 export function addDaysIso(dateIso: string, days: number): string {
   const [y, m, d] = dateIso.split("-").map(Number) as [number, number, number];
