@@ -61,5 +61,5 @@ export class DocumentsController {
   }
 }
 
-@Module({ imports: [AuthModule, AiModule], controllers: [DocumentsController], providers: [DocumentsService, DocumentExpiryService, DocumentAnalysisService], exports: [DocumentsService] })
+@Module({ imports: [AuthModule, AiModule], controllers: [DocumentsController], providers: [DocumentsService, DocumentExpiryService, DocumentAnalysisService], exports: [DocumentsService, DocumentExpiryService] })
 export class DocumentsModule {}

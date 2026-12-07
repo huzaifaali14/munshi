@@ -205,3 +205,14 @@ export const documentAnalysisSchema = z.object({
 
 export type DocumentRecord = z.infer<typeof documentSchema>;
 export type DocumentAnalysis = z.infer<typeof documentAnalysisSchema>;
+
+/** Something deleted in the last 30 days that can still be restored. */
+export const trashItemSchema = z.object({
+  kind: z.enum(["expense", "income", "note", "task", "document"]),
+  id: uuid,
+  label: z.string(),
+  deleted_at: z.string(),
+  purge_after: z.string(),
+});
+export const trashListSchema = z.object({ items: z.array(trashItemSchema) });
+export type TrashItem = z.infer<typeof trashItemSchema>;

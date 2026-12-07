@@ -12,6 +12,7 @@ import { OrganizerModule } from "./modules/organizer/organizer.module";
 import { MetricsModule } from "./modules/metrics/metrics.module";
 import { HealthModule } from "./modules/health/health.module";
 import { DocumentsModule } from "./modules/documents/documents.module";
+import { TrashModule } from "./modules/trash/trash.module";
 import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
 
 @Module({
@@ -26,6 +27,7 @@ import { WhatsappModule } from "./modules/whatsapp/whatsapp.module";
     OrganizerModule,
     SearchModule,
     DocumentsModule,
+    TrashModule,
     HealthModule,
     MetricsModule,
   ],

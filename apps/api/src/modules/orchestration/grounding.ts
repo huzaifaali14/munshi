@@ -1,4 +1,4 @@
-import { CURRENCY_EXPONENTS, type IntentAction } from "@munshi/contracts";
+import { CURRENCY_EXPONENTS, parseAmountWithSuffix, type IntentAction } from "@munshi/contracts";
 import { amountsInText } from "../ai/amount-guard";
 import { currencyOf } from "../ai/rule-router";
 import { linksIn } from "./link-save";
@@ -17,6 +17,10 @@ const STOP = new Set(
   "the and for with that this from into onto about your you are was were will shall can could would should have has had not but all any its it's our out off per via than then them they their there here what when where which who whom why how also just only very more most some such each other been being does did doing done let lets make made need get got put add new please kindly".split(" "),
 );
 const SYMBOLS: Record<string, string> = { $: "USD", "€": "EUR", "£": "GBP" };
+const EVERY = /\b(?:all|every|everything|each|both)\b/i;
+const DONE = /\b(?:done|did|finished|finish|complete[ds]?|completed|tick(?:ed)?|check(?:ed)?|mark)\b/i;
+const DELETE = /\b(?:delete[ds]?|deleting|remove[ds]?|removing|trash|bin|erase|discard|scrap|wipe|drop|cancel|get rid|clear|del)\b/i;
+const REOPEN = /\b(?:re-?open|undone|not done|open|undo|again)\b/i;
 const RECURRING = /\b(?:every|daily|weekly|monthly|yearly|annually|each|repeat\w*)\b/i;
 
 function words(text: string): string[] {
@@ -74,6 +78,33 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
     }
     case "expense.recategorize":
       return words(action.payload.category).some((w) => userWords.some((u) => sameWord(w, u))) ? null : { kind: "text" };
+    case "item.delete":
+    case "item.update":
+    case "item.restore":
+    case "expense.confirm": {
+      const p = action.payload;
+      // The record must be described in the user's words, so text planted in a document cannot pick a target.
+      if (p.query && !textGrounded(p.query, userWords)) return { kind: "text" };
+      // The target may come from earlier messages ("delete it"), but the ask to delete must be in this one.
+      if (action.type === "item.delete" && !DELETE.test(userTexts[userTexts.length - 1] ?? "")) return { kind: "text" };
+      if (!p.query && !p.all && action.type !== "expense.confirm" && !p.amount && !p.period) return { kind: "text" };
+      if (p.all && !EVERY.test(userText)) return { kind: "text" };
+      if (p.period && !textGrounded(p.period, userWords)) return { kind: "text" };
+      const exp = (c?: string | null) => CURRENCY_EXPONENTS[currencyOf(c ?? "", defaultCurrency)] ?? 2;
+      const said = (amount: string, currency?: string | null) => {
+        const parsed = parseAmountWithSuffix(amount, exp(currency));
+        return !!parsed && amountsInText(userText, exp(currency)).amounts.includes(parsed.minor);
+      };
+      if (p.amount && !said(p.amount)) return { kind: "amount" };
+      const ch = "changes" in p ? p.changes : undefined;
+      if (ch) {
+        if (ch.amount && !said(ch.amount, ch.currency)) return { kind: "amount" };
+        if (ch.currency && !currencyGrounded(currencyOf(ch.currency, defaultCurrency), defaultCurrency, userText)) return { kind: "amount" };
+        for (const v of [ch.name, ch.content, ch.when, ch.category]) if (v && !textGrounded(v, userWords)) return { kind: "text" };
+        if (ch.status && !(ch.status === "done" ? DONE : REOPEN).test(userText)) return { kind: "text" };
+      }
+      return null;
+    }
     // Keeping the user's own photo changes nothing else; a name they did not use is dropped by the agent, not refused.
     case "document.save":
     // Sending a saved file goes only to the same user who owns it, so even a request planted in a document cannot leak it.

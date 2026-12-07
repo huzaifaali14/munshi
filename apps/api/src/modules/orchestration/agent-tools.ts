@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { CURRENCY_EXPONENTS, formatMoney, parseAmountWithSuffix, type IntentAction } from "@munshi/contracts";
+import { CURRENCY_EXPONENTS, formatMoney, ITEM_KINDS, itemChangesSchema, parseAmountWithSuffix, type IntentAction } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { z } from "zod";
 import { PG_POOL } from "../../common/database/database.module";
@@ -172,6 +172,54 @@ export const WRITE_TOOLS: ToolSpec[] = [
   },
 ];
 
+const KIND_PROP = { type: "string", enum: [...ITEM_KINDS], description: "What kind of record the user means." };
+const MATCH_PROPS = {
+  kind: KIND_PROP,
+  name: { type: "string", description: "The user's own words for it: its title, merchant, file name or what it is about (\"fridge warranty\", \"Cafe Flo\"). Copy them; never use an id or a name only a tool showed you." },
+  amount: { type: "string", description: "Expenses/income only: an amount the user gave to tell records apart, as written." },
+  when: { type: "string", description: "When it happened or was added, in the user's words (\"yesterday\", \"last week\", \"3 dec\")." },
+  all: { type: "boolean", description: "Only when the user asked for every match (\"delete all ...\"). The server lists them and asks the user to confirm." },
+};
+const CHANGES_PROP = {
+  type: "object",
+  additionalProperties: false,
+  description: "Only the fields the user asked to change, in their words.",
+  properties: {
+    name: { type: "string", description: "New title, merchant or source." },
+    amount: { type: "string", description: "New amount exactly as the user wrote it." },
+    currency: { type: "string" },
+    when: { type: "string", description: "New date or time in the user's words: an expense's date, a task's due date, a reminder's time, a document's expiry (\"none\" to clear it)." },
+    category: { type: "string", description: "One of the user's categories." },
+    content: { type: "string", description: "A note's new text." },
+    status: { type: "string", enum: ["done", "open"], description: "Tasks: done to tick it off, open to reopen." },
+  },
+};
+
+/** Changes to saved records. The server finds the record from the user's words; several matches are listed for the user to pick. */
+export const CHANGE_TOOLS: ToolSpec[] = [
+  {
+    name: "delete_item",
+    description: "Delete one of the user's saved records (expense, income, note, task, reminder or document) that they name. Deleted records can be undone and stay in the trash for 30 days. Only when the user's own message asks to delete or remove it.",
+    parameters: obj(MATCH_PROPS, ["kind", "name"]),
+  },
+  {
+    name: "update_item",
+    description: "Change a saved record the user names: rename a document or note, change an expense's amount, date, category or merchant, move a reminder or task, tick a task off (status done). Only the fields the user asked to change.",
+    parameters: obj({ ...MATCH_PROPS, changes: CHANGES_PROP }, ["kind", "name", "changes"]),
+  },
+  {
+    name: "restore_item",
+    description: "Bring back something the user deleted in the last 30 days.",
+    parameters: obj({ kind: KIND_PROP, name: MATCH_PROPS.name }, ["kind", "name"]),
+  },
+  {
+    name: "confirm_expense",
+    description: "Confirm an expense that is waiting for the user's review (saved from a receipt the server was unsure about), optionally with corrections the user gave. Without a name: the most recent one. Use list_transactions with status pending_review to show what is waiting.",
+    parameters: obj({ name: MATCH_PROPS.name, amount: MATCH_PROPS.amount, all: MATCH_PROPS.all, changes: CHANGES_PROP }),
+  },
+];
+WRITE_TOOLS.push(...CHANGE_TOOLS);
+
 export const TOOL_SPECS: ToolSpec[] = [...READ_TOOLS, ...WRITE_TOOLS];
 const WRITE_NAMES = new Set(WRITE_TOOLS.map((t) => t.name));
 export const isWriteTool = (name: string) => WRITE_NAMES.has(name);
@@ -197,6 +245,15 @@ function rangeOf(args: { period?: (typeof PERIODS)[number]; weekday?: Weekday; f
 }
 
 class ToolArgError extends Error {}
+
+// No `ids` here: which record is meant is decided by the server, never by the model.
+const matchArgs = z.object({
+  kind: z.enum(ITEM_KINDS),
+  name: z.string().trim().max(200).default(""),
+  amount: z.union([z.string(), z.number()]).transform(String).optional(),
+  when: z.string().trim().max(40).optional(),
+  all: z.boolean().optional(),
+});
 
 const NEAR_SHARE = 0.15;
 
@@ -304,6 +361,19 @@ export class AgentToolsService {
         case "set_receipt_category": {
           const a = z.object({ category: z.string().trim().min(1).max(100) }).parse(rawArgs);
           return { action: { type: "expense.recategorize", payload: { category: a.category } } };
+        }
+        case "delete_item":
+        case "restore_item": {
+          const a = matchArgs.parse(rawArgs);
+          return { action: { type: name === "delete_item" ? "item.delete" : "item.restore", payload: { kind: a.kind, query: a.name, amount: a.amount ?? null, period: a.when ?? null, all: a.all ?? false } } };
+        }
+        case "update_item": {
+          const a = matchArgs.extend({ changes: itemChangesSchema }).parse(rawArgs);
+          return { action: { type: "item.update", payload: { kind: a.kind, query: a.name, amount: a.amount ?? null, period: a.when ?? null, all: false, changes: a.changes } } };
+        }
+        case "confirm_expense": {
+          const a = z.object({ name: z.string().trim().max(200).optional(), amount: z.string().max(40).optional(), all: z.boolean().optional(), changes: itemChangesSchema.optional() }).parse(rawArgs);
+          return { action: { type: "expense.confirm", payload: { kind: "expense", query: a.name ?? "", amount: a.amount ?? null, period: null, all: a.all ?? false, changes: a.changes } } };
         }
         default:
           return { error: `unknown tool ${name}` };

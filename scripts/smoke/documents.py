@@ -22,7 +22,7 @@ users = {}
 for n in "ab":
     psql(f"INSERT INTO users(google_sub,email,name) VALUES ('doc-{n}','doc-{n}@x.com','{n}') ON CONFLICT DO NOTHING")
     uid = psql(f"SELECT id FROM users WHERE google_sub='doc-{n}'"); tok = f"doc-token-{n}-123"
-    psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day') ON CONFLICT DO NOTHING")
+    psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day') ON CONFLICT (token_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at")
     users[n] = (uid, tok)
 A, Bt = users["a"][1], users["b"][1]
 psql(f"DELETE FROM documents WHERE user_id IN ('{users['a'][0]}','{users['b'][0]}')")  # idempotent reruns

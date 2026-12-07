@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ArrowDownLeft, FileText, LayoutGrid, ListTodo, LogOut, Menu, Monitor, Moon, NotebookPen, PiggyBank, Receipt, ScrollText, Search, Settings, Sun, X, type LucideIcon } from "lucide-react";
+import { ArrowDownLeft, FileText, LayoutGrid, ListTodo, LogOut, Menu, Monitor, Moon, NotebookPen, PiggyBank, Receipt, ScrollText, Search, Settings, Sun, Trash2, X, type LucideIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { applyTheme, nextTheme, saveTheme, storedTheme, type Theme } from "../lib/theme";
 import { Mark } from "./brand";
@@ -31,6 +31,7 @@ const NAV: Array<{ title?: string; items: Array<{ href: string; label: string; i
       { href: "/tasks", label: "Tasks and reminders", icon: ListTodo },
       { href: "/notes", label: "Notes", icon: NotebookPen },
       { href: "/documents", label: "Documents", icon: FileText },
+      { href: "/trash", label: "Trash", icon: Trash2 },
     ],
   },
   { title: "Account", items: [{ href: "/settings", label: "Settings", icon: Settings }] },

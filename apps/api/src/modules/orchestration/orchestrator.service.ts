@@ -1,5 +1,5 @@
 import { HttpException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { formatMoney, intentActionSchema, type Expense, type IntentAction } from "@munshi/contracts";
+import { CHANGE_ACTIONS, formatMoney, intentActionSchema, type Expense, type IntentAction } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
@@ -18,6 +18,7 @@ import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
 import { AgentFailedError, AgentService, type AgentTurn } from "./agent.service";
 import { AgentToolsService } from "./agent-tools";
+import { ChangeService, type ChangeAction, type ChangeUndo } from "./changes.service";
 import { isBareLink, linksIn, parseLinkSave } from "./link-save";
 
 export interface OrchestrationInput {
@@ -52,6 +53,14 @@ interface Target {
   correction?: CorrectionPayload;
   /** Set when the target message changed a receipt's category (undo restores it instead of deleting the expense). */
   recategorized?: RecategorizeUndo;
+  /** Set when the target message edited, deleted, restored or confirmed records by name. */
+  change?: ChangeUndo;
+}
+
+/** A list the user was asked to pick from ("which one?") or to confirm ("delete these 5?"). */
+interface ChoicePayload {
+  action: ChangeAction;
+  ids: string[];
 }
 
 interface Entity {
@@ -98,10 +107,23 @@ const HISTORY_TURNS = 6;
 const MAX_CLARIFICATION_ATTEMPTS = 3;
 const MAX_REPLY_CHARS = 3500;
 const UNDO_WINDOW_MINUTES = 10;
+const REVIEW_YES = /^(?:confirm(?:ed)?|yes|yep|yeah|ok(?:ay)?|correct|right|(?:yes,?\s+)?(?:it'?s|that'?s|looks)\s+(?:right|correct|good|fine|ok))[.!]?$/i;
+
+/** A number from the list, "all", "cancel", or null when the user wrote about something else. */
+export function choiceAnswer(kind: "pick" | "confirm", count: number, text: string): number | "all" | "cancel" | null {
+  const t = text.trim().toLowerCase();
+  if (/^(?:no|nope|cancel|stop|never ?mind|don'?t|leave it)[.!]?$/.test(t)) return "cancel";
+  if (kind === "confirm") return /^(?:yes|y|yeah|yep|ok(?:ay)?|sure|confirm|go ahead|do it|yes,? (?:delete|do it|go ahead)(?: them| it)?)[.!]?$/.test(t) ? "all" : null;
+  if (/^(?:all|all of them|both|every one|everything)[.!]?$/.test(t)) return "all";
+  const n = t.match(/^(?:number\s+|no\.?\s*|#|the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+one)?[.)]?$/);
+  if (!n) return null;
+  const i = Number(n[1]);
+  return i >= 1 && i <= count ? i : null;
+}
 const MAX_FILES_PER_REPLY = 3;
 /** A menu answer ("2") is not an amount the user gave, so it must not support one later. */
 const MENU_NUMBER = /^\s*[1-4][.)]?\s*$/;
-const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
+const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually|(?:no,?\s+)?(?:the )?(?:total|amount) (?:is|was|should be))\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
 
 /** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
 const COMPOUND = /\b(?:and|then|also|plus)\s+(?:then\s+)?(?:remind|note|task|add|tell|show|save|log|list|what|how|convert|set|create)\b/i;
@@ -136,6 +158,7 @@ export class OrchestratorService {
     private readonly agent: AgentService,
     private readonly agentTools: AgentToolsService,
     private readonly documents: DocumentsService,
+    private readonly changes: ChangeService,
   ) {}
 
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
@@ -151,6 +174,28 @@ export class OrchestratorService {
     if (/^undo$/i.test(text)) return this.record(input, "undo", await this.undo(input));
     const fix = text.match(CORRECTION);
     if (fix) return this.correct(input, fix[1]!, fix[2], fix[3]);
+
+    // The user's answer to "which one?" or "delete these 5?".
+    const choice = await this.openChoice(input.userId);
+    if (choice) {
+      const answer = choiceAnswer(choice.kind, choice.payload.ids.length, text);
+      if (answer === "cancel") {
+        await this.closePending(choice.id, "cancelled");
+        return this.done("Okay, I left everything as it was.");
+      }
+      if (answer) {
+        await this.closePending(choice.id, "confirmed");
+        const ids = answer === "all" ? choice.payload.ids : [choice.payload.ids[answer - 1]!];
+        return this.run(input, user, [{ ...choice.payload.action, payload: { ...choice.payload.action.payload, ids, all: ids.length > 1 } } as IntentAction], 1);
+      }
+      await this.closePending(choice.id, "cancelled"); // the user moved on
+    }
+
+    // "confirm" / "yes, that's right" after a receipt was saved for review.
+    if (REVIEW_YES.test(text)) {
+      const waiting = await this.reviewWaiting(input);
+      if (waiting) return this.run(input, user, [{ type: "expense.confirm", payload: { kind: "expense", query: "", all: false, ids: [waiting] } }], 1);
+    }
 
     // "save this link ..." or, after sending one, "save it as docs". A photo sent after the link is what "it" means instead.
     const keepLink = parseLinkSave(text);
@@ -213,7 +258,10 @@ export class OrchestratorService {
     if (clarify || routed.needs_clarification || routed.actions.length === 0) {
       return { status: "done", error: "clarification", reply: clarify?.type === "clarify" ? clarify.payload.question : HELP_TEXT };
     }
-    return this.run(input, user, routed.actions, 1);
+    // Edits and deletes by name come only from the agent's checked tool calls, never from the older single-shot router.
+    const safe = routed.actions.filter((a) => !CHANGE_ACTIONS.has(a.type));
+    if (safe.length === 0) return { status: "done", error: "clarification", reply: HELP_TEXT };
+    return this.run(input, user, safe, 1);
   }
 
   // ---------- tool-calling agent ----------
@@ -320,6 +368,11 @@ export class OrchestratorService {
       candidates.push(...recent.rows.map((r) => r.id));
     }
     for (const id of candidates) {
+      const change = await this.changeOf(input.userId, id);
+      if (change) {
+        const age = (await this.pool.query<{ m: number }>("SELECT extract(epoch FROM now() - received_at) / 60 AS m FROM inbound_messages WHERE id = $1", [id])).rows[0]!.m;
+        return { inboundId: id, entities: [], ageMinutes: Number(age), change };
+      }
       const correction = await this.correctionOf(input.userId, id);
       const recategorized = correction ? null : await this.recategorizationOf(input.userId, id);
       const changed = correction ?? (recategorized ? { transaction_id: recategorized.transaction_id } : null);
@@ -340,6 +393,18 @@ export class OrchestratorService {
       )
     ).rows[0];
     return row && !row.payload_json.reverted ? row.payload_json : null;
+  }
+
+  /** The by-name change a message made, unless it has already been undone. */
+  private async changeOf(userId: string, inboundId: string): Promise<ChangeUndo | null> {
+    const row = (
+      await this.pool.query<{ payload_json: { undo_change?: ChangeUndo } }>(
+        "SELECT payload_json FROM message_actions WHERE user_id = $1 AND inbound_message_id = $2 AND payload_json ? 'undo_change' AND status = 'done' ORDER BY seq DESC LIMIT 1",
+        [userId, inboundId],
+      )
+    ).rows[0];
+    const undo = row?.payload_json.undo_change;
+    return undo && !undo.reverted ? undo : null;
   }
 
   private async recategorizationOf(userId: string, inboundId: string): Promise<RecategorizeUndo | null> {
@@ -391,6 +456,14 @@ export class OrchestratorService {
     }
     if (target.ageMinutes > UNDO_WINDOW_MINUTES) {
       return this.done(`Undo works for ${UNDO_WINDOW_MINUTES} minutes after saving. You can delete it in the dashboard.`);
+    }
+    if (target.change) {
+      const text = await this.changes.revert(input.userId, target.change);
+      await this.pool.query(
+        `UPDATE message_actions SET payload_json = jsonb_set(payload_json, '{undo_change,reverted}', 'true') WHERE inbound_message_id = $1 AND payload_json ? 'undo_change'`,
+        [target.inboundId],
+      );
+      return this.done(text);
     }
     if (target.correction) {
       const c = target.correction;
@@ -609,6 +682,29 @@ export class OrchestratorService {
       }
       case "document.save":
         return (await this.savePhoto(input, action.payload.title ?? null)) ?? { text: "I don't see a photo from the last 30 minutes to save. Send it again with a caption like \"save ID card\".", skipped: true };
+      case "item.delete":
+      case "item.update":
+      case "item.restore":
+      case "expense.confirm": {
+        const out = await this.changes.execute({ userId, today, timezone: user.timezone }, action);
+        if (out.kind === "done") {
+          await this.pool.query("UPDATE message_actions SET payload_json = payload_json || jsonb_build_object('undo_change', $3::jsonb) WHERE inbound_message_id = $1 AND seq = $2", [
+            input.inboundMessageId,
+            seq,
+            JSON.stringify(out.undo),
+          ]);
+          return { text: out.text };
+        }
+        if (out.kind === "pick" || out.kind === "confirm") {
+          const payload: ChoicePayload = { action, ids: out.found.map((f) => f.id) };
+          await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open'", [userId]);
+          await this.pool.query(
+            `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
+            [userId, input.inboundMessageId, out.kind === "pick" ? "pick_item" : "confirm_items", JSON.stringify(payload), PENDING_TTL_MINUTES],
+          );
+        }
+        return { text: out.text, skipped: true };
+      }
       case "query":
         return { text: await this.query(userId, action.payload.operation, action.payload.params) };
       case "clarify":
@@ -689,6 +785,34 @@ export class OrchestratorService {
       )
     ).rows[0];
     return row ? { id: row.id, payload: row.payload_json } : null;
+  }
+
+  private async openChoice(userId: string): Promise<{ id: string; kind: "pick" | "confirm"; payload: ChoicePayload } | null> {
+    const row = (
+      await this.pool.query<{ id: string; action_type: string; payload_json: ChoicePayload }>(
+        `SELECT id, action_type, payload_json FROM pending_actions
+          WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open' AND expires_at > now()
+          ORDER BY expires_at DESC LIMIT 1`,
+        [userId],
+      )
+    ).rows[0];
+    return row ? { id: row.id, kind: row.action_type === "pick_item" ? "pick" : "confirm", payload: row.payload_json } : null;
+  }
+
+  /** The expense waiting for review that "confirm" refers to: the one replied to, else the latest receipt of the last 30 minutes. */
+  private async reviewWaiting(input: OrchestrationInput): Promise<string | null> {
+    const row = (
+      await this.pool.query<{ id: string }>(
+        `SELECT t.id FROM transactions t JOIN inbound_messages m ON m.id = t.source_message_id
+          WHERE t.user_id = $1 AND t.type = 'expense' AND t.status = 'pending_review' AND t.deleted_at IS NULL
+            AND (m.id = (SELECT in_reply_to FROM outbound_messages WHERE provider_message_id = $2 AND user_id = $1)
+                 OR ($2::text IS NULL AND m.received_at > now() - interval '30 minutes'
+                     AND m.seq = (SELECT max(seq) FROM inbound_messages WHERE user_id = $1 AND message_type IN ('image', 'document') AND seq < (SELECT seq FROM inbound_messages WHERE id = $3))))
+          ORDER BY m.seq DESC LIMIT 1`,
+        [input.userId, input.replyToProviderId ?? null, input.inboundMessageId],
+      )
+    ).rows[0];
+    return row?.id ?? null;
   }
 
   private closePending(id: string, status: "confirmed" | "cancelled"): Promise<unknown> {
@@ -774,7 +898,7 @@ export class OrchestratorService {
   }
 
   private verb(a: IntentAction): string {
-    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "expense.recategorize": "change that category", "document.save": "save that document", "document.send": "send that document", query: "answer that", clarify: "ask that" }[a.type];
+    return { "expense.create": "save that expense", "income.create": "save that income", "note.create": "save that note", "task.create": "add that task", "reminder.create": "set that reminder", "expense.recategorize": "change that category", "document.save": "save that document", "document.send": "send that document", "item.delete": "delete that", "item.update": "change that", "item.restore": "restore that", "expense.confirm": "confirm that", query: "answer that", clarify: "ask that" }[a.type];
   }
 
   private reasonOf(err: HttpException): string {

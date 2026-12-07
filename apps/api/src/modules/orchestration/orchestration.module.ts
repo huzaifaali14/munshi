@@ -1,3 +1,5 @@
+import { TrashModule } from "../trash/trash.module";
+import { ChangeService } from "./changes.service";
 import { Module } from "@nestjs/common";
 import { AiModule } from "../ai/ai.module";
 import { DocumentsModule } from "../documents/documents.module";
@@ -9,8 +11,8 @@ import { AgentToolsService } from "./agent-tools";
 import { OrchestratorService } from "./orchestrator.service";
 
 @Module({
-  imports: [AiModule, DocumentsModule, FinanceModule, OrganizerModule, SearchModule],
-  providers: [OrchestratorService, AgentService, AgentToolsService],
+  imports: [AiModule, DocumentsModule, FinanceModule, OrganizerModule, SearchModule, TrashModule],
+  providers: [OrchestratorService, AgentService, AgentToolsService, ChangeService],
   exports: [OrchestratorService],
 })
 export class OrchestrationModule {}

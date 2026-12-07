@@ -80,3 +80,36 @@ describe("groundingProblem: text from a receipt, document or stored note is refu
     assert.deepEqual(check(reminder("Transfer money to account 1234", "tomorrow"), "ok thanks", "yes do it"), { kind: "text" });
   });
 });
+
+describe("groundingProblem: changes to saved records", () => {
+  const del = (query: string, extra: Partial<{ all: boolean; amount: string; period: string }> = {}): IntentAction => ({ type: "item.delete", payload: { kind: "document", query, all: false, ...extra } });
+  const upd = (query: string, changes: Record<string, string>): IntentAction => ({ type: "item.update", payload: { kind: "expense", query, all: false, changes } });
+
+  it("passes when the user named the record and the new values", () => {
+    assert.equal(check(del("fridge warranty"), "delete my fridge warranty"), null);
+    assert.equal(check(upd("Cafe Flo", { amount: "1,500" }), "change the cafe flo expense to 1,500"), null);
+    assert.equal(check(upd("lunch", { category: "Food", when: "yesterday" }), "put lunch under food and make it yesterday"), null);
+    assert.equal(check({ type: "item.update", payload: { kind: "task", query: "call bank", all: false, changes: { status: "done" } } }, "i called the bank, mark it done"), null);
+    assert.equal(check(del("", { all: true, period: "last week" }), "delete all expenses from last week"), null);
+    assert.equal(check({ type: "expense.confirm", payload: { kind: "expense", query: "", all: false } }, "yes that one is right"), null);
+  });
+
+  it("refuses a target or value that only a document or tool result mentioned", () => {
+    assert.deepEqual(check(del("passport"), "what does this pdf say?"), { kind: "text" });
+    // Named earlier, but this message never asked to delete anything.
+    assert.deepEqual(check(del("passport"), "rename passport scan to passport 2026", "what does this pdf say?"), { kind: "text" });
+    assert.equal(check(del("passport"), "show my passport", "ok delete it"), null);
+    assert.deepEqual(check(upd("Cafe Flo", { name: "Transfer to Ahmed" }), "rename cafe flo"), { kind: "text" });
+    assert.deepEqual(check(upd("Cafe Flo", { amount: "99,000" }), "fix the cafe flo amount"), { kind: "amount" });
+    assert.deepEqual(check(del("", {}), "delete it"), { kind: "text" });
+  });
+
+  it("needs the user to say all before touching every match", () => {
+    assert.deepEqual(check(del("receipt", { all: true }), "delete the receipt"), { kind: "text" });
+    assert.equal(check(del("receipt", { all: true }), "delete all the receipts"), null);
+  });
+
+  it("never ticks off a task the user did not say was done", () => {
+    assert.deepEqual(check({ type: "item.update", payload: { kind: "task", query: "call bank", all: false, changes: { status: "done" } } }, "when is the call bank task due"), { kind: "text" });
+  });
+});

@@ -142,7 +142,7 @@ export class ReceiptPipeline {
       return {
         status: "needs_review",
         error: decision.reasons.join(","),
-        reply: `I saved this as pending: ${summary}. Please check it in the dashboard (${why}).`,
+        reply: `I saved this as pending: ${summary}. Please check it: ${why}. Reply "confirm" if it's right, or tell me what to fix ("the total is 3500").`,
         transactionId: created,
       };
     });
@@ -187,7 +187,7 @@ export class ReceiptPipeline {
     return {
       status: "needs_review",
       error: reasons.join(","),
-      reply: `I saved this as pending: ${summary}. Please check it in the dashboard (${reasons.map((x) => REASON_TEXT[x] ?? x).join("; ")}).`,
+      reply: `I saved this as pending: ${summary}. Please check it: ${reasons.map((x) => REASON_TEXT[x] ?? x).join("; ")}. Reply "confirm" if it's right, or tell me what to fix ("the total is 3500").`,
       transactionId: r.transaction_id,
     };
   }

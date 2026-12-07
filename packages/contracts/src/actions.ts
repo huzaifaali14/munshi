@@ -54,6 +54,39 @@ export const documentDraftSchema = z.object({
   title: z.string().nullable().optional(),
 });
 
+export const ITEM_KINDS = ["expense", "income", "note", "task", "reminder", "document"] as const;
+export type ItemKind = (typeof ITEM_KINDS)[number];
+
+/** How the user described the item(s). The server searches only that user's records; the model never picks an id. */
+export const itemMatchSchema = z.object({
+  kind: z.enum(ITEM_KINDS),
+  /** The user's words for it ("fridge warranty", "lunch at Cafe Flo"). Empty only together with `all`. */
+  query: z.string().trim().max(200).default(""),
+  /** An amount the user gave to tell expenses apart, as written ("1,250"). */
+  amount: z.string().trim().max(40).nullish(),
+  /** When it happened, in the user's words ("yesterday", "last week"), for expenses and income. */
+  period: z.string().trim().max(40).nullish(),
+  /** The user asked for every match ("delete all ..."). Several matches are then confirmed with "yes" first. */
+  all: z.boolean().default(false),
+  /** Set by the server only, after the user picked from a list or confirmed. Never taken from a model. */
+  ids: z.array(z.string().uuid()).max(50).optional(),
+});
+
+/** New values, in the user's words. Only the fields the user asked to change are given. */
+export const itemChangesSchema = z.object({
+  /** New title, merchant (expense) or source (income). */
+  name: z.string().trim().min(1).max(200).nullish(),
+  amount: z.string().trim().max(40).nullish(),
+  currency: z.string().trim().max(20).nullish(),
+  /** A date or time in the user's words: an expense's date, a task's due date, a reminder's time, a document's expiry. */
+  when: z.string().trim().max(60).nullish(),
+  category: z.string().trim().max(100).nullish(),
+  /** A note's new text. */
+  content: z.string().trim().min(1).max(5000).nullish(),
+  /** Tasks only. */
+  status: z.enum(["done", "open"]).nullish(),
+});
+
 export const QUERY_OPERATIONS = ["summary", "category_totals", "search", "list_transactions", "top_transactions", "top_merchants", "top_items", "stats", "report", "convert"] as const;
 
 export const QUERY_PERIODS = ["today", "yesterday", "this_week", "last_week", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "last_year", "all_time"] as const;
@@ -100,6 +133,12 @@ export const intentActionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("expense.recategorize"), payload: recategorizeDraftSchema }),
   z.object({ type: z.literal("document.save"), payload: documentDraftSchema }),
   z.object({ type: z.literal("document.send"), payload: documentSendDraftSchema }),
+  z.object({ type: z.literal("item.delete"), payload: itemMatchSchema }),
+  z.object({ type: z.literal("item.update"), payload: itemMatchSchema.extend({ changes: itemChangesSchema }) }),
+  /** Brings back something deleted in the last 30 days. */
+  z.object({ type: z.literal("item.restore"), payload: itemMatchSchema }),
+  /** Accepts an expense waiting for review, optionally with corrections. Without a query: the most recent one. */
+  z.object({ type: z.literal("expense.confirm"), payload: itemMatchSchema.extend({ kind: z.literal("expense").default("expense"), changes: itemChangesSchema.optional() }) }),
   z.object({ type: z.literal("query"), payload: queryDraftSchema }),
   z.object({ type: z.literal("clarify"), payload: clarificationDraftSchema }),
 ]);
@@ -110,4 +149,8 @@ export const routerResultSchema = z.object({
 });
 
 export type IntentAction = z.infer<typeof intentActionSchema>;
+export type ItemMatch = z.infer<typeof itemMatchSchema>;
+export type ItemChanges = z.infer<typeof itemChangesSchema>;
+/** Actions that change saved records. Only the agent's own tool calls and the user's replies can produce them. */
+export const CHANGE_ACTIONS = new Set(["item.delete", "item.update", "item.restore", "expense.confirm"]);
 export type RouterResult = z.infer<typeof routerResultSchema>;
