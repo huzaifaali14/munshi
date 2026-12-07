@@ -47,9 +47,9 @@ BullMQ worker: InboundProcessor.process(id)
    unlinked number? ─▶ LinkingService: expects a link code from the dashboard, replies, lockout on abuse
    linked ─▶ withUserLock (advisory lock per user) ─▶ handleLinked by message_type:
         text   ─▶ OrchestratorService.handle()
-        audio  ─▶ VoiceService (OpenAI transcription, transcript saved first) ─▶ OrchestratorService
+        audio  ─▶ VoiceService (reader first, OpenAI fallback; transcript saved first) ─▶ OrchestratorService
         image  ─▶ caption starts with "save"? DocumentsService.store : ReceiptPipeline.process
-        document (PDF/image) ─▶ DocumentsService.store (sniffed by content, deduped by hash)
+        document (PDF/Office/text/image) ─▶ DocumentsService.store (sniffed by content, deduped by hash)
    finish(): inbound_messages.status = done | needs_review | failed (+error)
    reply():  WhatsappClient.sendText (decrypts wa_enc, records outbound_messages)
 ```
@@ -76,7 +76,7 @@ To add a capability for the assistant: add a spec to `READ_TOOLS`/`WRITE_TOOLS` 
 
 ### 4b. Receipt path: `ReceiptPipeline.process` (`modules/finance`)
 
-image → `AiExtractionService` (OpenAI vision, prompt v2, printed-text amounts) → `extraction_runs` row (model, prompt version, output) → `evaluateReceipt` in `receipt-policy.ts` (confidence thresholds, reconciliation of items vs. subtotal vs. total, date range, duplicate image/similar transaction) → outcome:
+image → `AiExtractionService` (reader text when every line was clear and the total checks out, else OpenAI vision; printed-text amounts) → `extraction_runs` row (model, prompt version, output) → `evaluateReceipt` in `receipt-policy.ts` (confidence thresholds, reconciliation of items vs. subtotal vs. total, date range, duplicate image/similar transaction) → outcome:
 - `auto`: one `transactions` row (+ `transaction_items`, `receipts`, audit log), confirmation reply.
 - `review`: saved as `pending_review`, user told to confirm in the dashboard.
 - `failed`: stored on the receipt with a reason.
@@ -90,7 +90,8 @@ Thresholds are **placeholders** until calibrated on labeled receipts.
 
 ## 5. Other background workers (all Postgres-driven)
 
-- Document analysis (`documents/document-analysis.service.ts`): 20 s tick, `SKIP LOCKED` + lease, 3 attempts; OCR text/type/title/expiry via OpenAI vision/PDF; user edits win; expiry < 0.7 confidence ignored.
+- Reader (`apps/reader`, Python, no secrets, no internet, only the API can reach it): RapidOCR for photos and scans, pypdfium2 for PDFs, MarkItDown for Word/Excel/PowerPoint, faster-whisper large-v3-turbo for voice. Files are parsed in a child process with limits. `READER_URL` turns it on (`reader.client.ts`); when it is down or unsure, OpenAI is used, except for Office and text files, which wait and retry.
+- Document analysis (`documents/document-analysis.service.ts`): 20 s tick, `SKIP LOCKED` + lease, 3 attempts; text from the reader (OpenAI vision/PDF when the read is poor), then type/title/expiry from the model; user edits win; expiry < 0.7 confidence ignored.
 - Document expiry (`document-expiry.service.ts`): plans reminders 30 and 7 days before, 09:00 local, keyed `doc-expiry:<id>:<date>:<lead>`.
 - Recurring rules (`finance/recurring.service.ts`), inbound sweeper (above), account purge after `ACCOUNT_RETENTION_DAYS` (`account/`).
 

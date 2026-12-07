@@ -17,7 +17,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
         title="Documents"
         description="Private to you. Ask for one on WhatsApp and Munshi sends it back."
         actions={
-          <FormDialog label="Upload" title="Upload document" description="PDF, JPEG, PNG or WebP, up to 10 MB." icon={<Upload aria-hidden="true" />}>
+          <FormDialog label="Upload" title="Upload document" description="PDF, Word, Excel, PowerPoint, text or photo, up to 10 MB." icon={<Upload aria-hidden="true" />}>
             <UploadForm />
           </FormDialog>
         }

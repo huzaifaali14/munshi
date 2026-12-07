@@ -25,6 +25,9 @@ export class AiNotConfiguredError extends Error {}
 /** The provider answered but not with a valid extraction: permanent for this image. */
 export class ExtractionInvalidError extends Error {}
 
+/** The voice note is longer than the reader accepts. */
+export class VoiceTooLongError extends ExtractionInvalidError {}
+
 /**
  * Provider-agnostic seam. Core business logic depends only on this class; each vendor is one subclass.
  * Implementations send only the image and the minimum context above, never unrelated user data, and
@@ -36,7 +39,7 @@ export abstract class AiExtractionService {
 
 export interface DocumentAnalysisInput {
   bytes: Buffer;
-  /** Sniffed from the bytes: application/pdf or an image type. */
+  /** Sniffed from the bytes (see sniffDocumentMime). */
   mime: string;
   filename: string | null;
   today: string;

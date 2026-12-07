@@ -11,3 +11,5 @@ dist
 *.tsbuildinfo
 .data
 backups/
+__pycache__/
+apps/reader/wheels/

@@ -45,7 +45,7 @@ def check(name, cond, extra=""): print(("PASS " if cond else "FAIL ") + name + (
 
 psql("INSERT INTO users(google_sub,email,name) VALUES ('da-a','da-a@x.com','a') ON CONFLICT DO NOTHING")
 uid = psql("SELECT id FROM users WHERE google_sub='da-a'"); tok = "da-token-a-123456"
-psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day') ON CONFLICT DO NOTHING")
+psql(f"INSERT INTO auth_sessions(user_id,token_hash,expires_at) VALUES ('{uid}','{hashlib.sha256(tok.encode()).hexdigest()}',now()+interval '1 day') ON CONFLICT (token_hash) DO UPDATE SET expires_at = excluded.expires_at")
 psql(f"DELETE FROM extraction_runs WHERE user_id='{uid}'; DELETE FROM reminders WHERE user_id='{uid}'; DELETE FROM documents WHERE user_id='{uid}'")
 
 def up(name, marker):

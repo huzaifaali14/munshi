@@ -2,11 +2,12 @@ import { Module } from "@nestjs/common";
 import { documentAnalysisSchema, receiptExtractionSchema, routerResultSchema, type RouterResult } from "@munshi/contracts";
 import { env } from "../../config/env";
 import { AiRouterService, RouterInput, RouterOutputInvalidError } from "./router";
-import { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError, type DocumentAnalysisResult, type TranscriptionResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
+import { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError, VoiceTooLongError, type DocumentAnalysisResult, type TranscriptionResult, type ReceiptExtractionInput, type ReceiptExtractionResult } from "./extraction";
 import { AiUsageService } from "./ai-usage.service";
 import { AiToolChatService, DisabledToolChatService, OpenAiToolChatService } from "./agent-chat";
 import { completeJson } from "./openai.client";
 import { OpenAiDocumentService, OpenAiExtractionService, OpenAiRouterService, OpenAiTranscriptionService } from "./openai.services";
+import { localReader } from "./reader.client";
 import { routeByRules } from "./rule-router";
 
 class NotConfiguredExtractionService extends AiExtractionService {
@@ -132,7 +133,7 @@ function requireOpenAiKey() {
           if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
           return new MockExtractionService();
         }
-        if (env.AI_PROVIDER === "openai") return new OpenAiExtractionService(requireOpenAiKey());
+        if (env.AI_PROVIDER === "openai") return new OpenAiExtractionService(requireOpenAiKey(), localReader());
         return new NotConfiguredExtractionService();
       },
     },
@@ -143,7 +144,7 @@ function requireOpenAiKey() {
           if (env.NODE_ENV === "production") throw new Error("AI_PROVIDER=mock is not allowed in production");
           return new MockDocumentService();
         }
-        if (env.AI_PROVIDER === "openai") return new OpenAiDocumentService(requireOpenAiKey());
+        if (env.AI_PROVIDER === "openai") return new OpenAiDocumentService(requireOpenAiKey(), localReader());
         return new NotConfiguredDocumentService();
       },
     },
@@ -152,7 +153,7 @@ function requireOpenAiKey() {
       useFactory: (): AiTranscriptionService => {
         if (env.AI_PROVIDER === "openai") {
           requireOpenAiKey();
-          return new OpenAiTranscriptionService();
+          return new OpenAiTranscriptionService(undefined, localReader());
         }
         return new NotConfiguredTranscriptionService();
       },
@@ -162,5 +163,5 @@ function requireOpenAiKey() {
 })
 export class AiModule {}
 
-export { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError };
+export { AiDocumentService, AiExtractionService, AiTranscriptionService, AiNotConfiguredError, ExtractionInvalidError, VoiceTooLongError };
 export type { ReceiptExtractionInput, ReceiptExtractionResult };

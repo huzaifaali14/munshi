@@ -2,12 +2,12 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { AiUsageService } from "../ai/ai-usage.service";
-import { AiNotConfiguredError, AiTranscriptionService, ExtractionInvalidError } from "../ai/ai.module";
+import { AiNotConfiguredError, AiTranscriptionService, ExtractionInvalidError, VoiceTooLongError } from "../ai/ai.module";
 import { MediaService } from "./media.service";
 
 export type VoiceResult = { ok: true; text: string } | { ok: false; error: string; reply: string };
 
-const MAX_TRANSCRIPT_CHARS = 2000;
+const MAX_TRANSCRIPT_CHARS = 6000;
 
 interface VoiceMessage {
   id: string;
@@ -37,6 +37,7 @@ export class VoiceService {
       result = await this.ai.transcribe({ bytes: audio.bytes, mime: audio.kind.mime, ext: audio.kind.ext });
     } catch (err) {
       if (err instanceof AiNotConfiguredError) return { ok: false, error: "ai_not_configured", reply: "Voice notes aren't set up yet. Please type it instead." };
+      if (err instanceof VoiceTooLongError) return { ok: false, error: "too_long", reply: "That voice note is too long. Please keep it under 5 minutes." };
       if (err instanceof ExtractionInvalidError) return { ok: false, error: "unreadable", reply: "I couldn't make that out. Please try again or type it." };
       throw err; // transient: the job is retried
     }

@@ -8,7 +8,7 @@ import { AuthModule } from "../auth/auth.module";
 import { CurrentUser, SessionGuard } from "../auth/session.guard";
 import { DocumentAnalysisService } from "./document-analysis.service";
 import { DocumentExpiryService } from "./document-expiry.service";
-import { cleanFilename, DocumentsService } from "./documents.service";
+import { cleanFilename, DocumentsService, extensionOf } from "./documents.service";
 
 /** The upload body is the raw file (see main.ts); the name travels in the X-Filename header. */
 @Controller("documents")
@@ -47,7 +47,7 @@ export class DocumentsController {
     res
       .set({
         "content-type": f.mime,
-        "content-disposition": `attachment; filename="document.${f.mime === "application/pdf" ? "pdf" : f.mime.split("/")[1]}"`,
+        "content-disposition": `attachment; filename="document.${extensionOf(f.mime)}"`,
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
       })

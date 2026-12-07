@@ -116,6 +116,7 @@ spec:
             - { name: PORT, value: "4000" }
             - { name: STORAGE_DIR, value: /data/storage }
             - { name: TRUST_PROXY, value: "1" }
+            - { name: READER_URL, value: "http://reader:4020" }
           ports: [{ containerPort: 4000 }]
           volumeMounts: [{ name: storage, mountPath: /data/storage }]
           readinessProbe:
@@ -129,6 +130,69 @@ spec:
       volumes:
         - name: storage
           persistentVolumeClaim: { claimName: storage }
+---
+# ---------- Reader: free local OCR, file text and voice transcription. Holds no secrets and stores nothing ----------
+apiVersion: v1
+kind: Service
+metadata: { name: reader, namespace: munshi }
+spec:
+  selector: { app: reader }
+  ports: [{ port: 4020 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: reader, namespace: munshi }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: reader } }
+  template:
+    metadata: { labels: { app: reader } }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: reader
+          image: munshi-reader:__READER_TAG__
+          imagePullPolicy: Never
+          ports: [{ containerPort: 4020 }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: model, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+          # Loading the voice model takes a while. Until it is ready the API uses its fallback.
+          startupProbe:
+            httpGet: { path: /health, port: 4020 }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: 4020 }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 4020 }
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          # A low share keeps the API and database responsive while a voice note is transcribed.
+          resources: { requests: { cpu: 50m, memory: 1Gi }, limits: { memory: 5Gi } }
+      volumes:
+        - name: model
+          persistentVolumeClaim: { claimName: voice-model }
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+---
+# User files are parsed here, so it can be reached only by the API and can reach nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: reader, namespace: munshi }
+spec:
+  podSelector: { matchLabels: { app: reader } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app: api } } }]
+      ports: [{ port: 4020 }]
 ---
 # ---------- Dashboard ----------
 apiVersion: v1

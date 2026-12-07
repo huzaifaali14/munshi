@@ -7,7 +7,7 @@ import { env } from "../../config/env";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserLock } from "../../common/database/tx";
 import { INBOUND_QUEUE_NAME, InboundJob, REDIS } from "../../common/queue/queue.module";
-import { DocumentsService, sniffDocumentMime, cleanFilename } from "../documents/documents.service";
+import { DocumentsService, sniffDocumentMime, cleanFilename, extensionOf, SUPPORTED_FILES } from "../documents/documents.service";
 import { ReceiptPipeline } from "../finance/receipt.pipeline";
 import { OrchestratorService } from "../orchestration/orchestrator.service";
 import { AttachmentChoiceService, type WaitingAttachment } from "./attachment-choice.service";
@@ -48,7 +48,7 @@ const TURN_STALE_MINUTES = 5;
 
 const MEDIA_REJECTED_REPLY: Record<string, string> = {
   too_large: "That file is too large. Please send a smaller one.",
-  unsupported_type: "I can read JPEG, PNG or WebP photos, save PDFs and photos as documents, and transcribe voice notes.",
+  unsupported_type: `I can read ${SUPPORTED_FILES}, and listen to voice notes.`,
   download_failed: "I couldn't download that file. Please try sending it again.",
 };
 
@@ -256,7 +256,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     } catch (err) {
       if (!(err instanceof MediaRejectedError)) throw err;
       await this.finish(msg.id, "failed", err.reason);
-      await this.reply(userId, msg, err.reason === "unsupported_type" ? "I can only save PDFs and JPEG, PNG or WebP photos." : MEDIA_REJECTED_REPLY[err.reason]!);
+      await this.reply(userId, msg, err.reason === "unsupported_type" ? `I can only save ${SUPPORTED_FILES}.` : MEDIA_REJECTED_REPLY[err.reason]!);
     }
   }
 
@@ -307,7 +307,10 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     for (const documentId of documentIds ?? []) {
       try {
         const file = await this.documents.file(userId, documentId);
-        const filename = file.filename ?? (file.mime === "application/pdf" ? "document.pdf" : "document");
+        const ext = extensionOf(file.mime);
+        const name = file.filename ?? "document";
+        // Phones pick the app to open a file by its extension; photos open without one.
+        const filename = file.mime.startsWith("image/") || name.toLowerCase().endsWith(`.${ext}`) ? name : `${name}.${ext}`;
         const sent = await this.whatsapp.sendFile({ userId, toWaId: waIdentity().decrypt(msg.wa_enc), bytes: file.bytes, mime: file.mime, filename, inReplyTo: msg.id, documentId });
         if (sent.status === "failed") await this.reply(userId, msg, "I couldn't send that file right now. You can download it from your documents in the dashboard.");
       } catch (err) {

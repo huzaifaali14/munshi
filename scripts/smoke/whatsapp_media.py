@@ -84,7 +84,7 @@ mid, r = send("image", bytes([0xff, 0xd8, 0xff, 0xe0]) + b"lunch receipt", capti
 check("other photos still go to the receipt reader", docs() == 2 and r and "Saved to your documents" not in r[0], str(r))
 
 mid, r = send("document", b"<html><script>alert(1)</script></html>", filename="x.pdf")
-check("HTML disguised as PDF is refused", docs() == 2 and r and "save PDFs" in r[0], str(r))
+check("HTML disguised as PDF is refused", docs() == 2 and r and "I can read PDF" in r[0], str(r))
 
 mid, r = send("audio", b"OggS\x00\x02TRANSCRIPT:spent 700 on tea\r\n")
 check("voice note becomes an expense", psql(f"SELECT amount_minor||':'||counterparty FROM transactions WHERE user_id='{uid}' AND source='whatsapp'") == "70000:tea", str(r))

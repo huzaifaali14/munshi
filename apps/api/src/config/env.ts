@@ -45,6 +45,9 @@ const envSchema = z.object({
   OPENAI_INPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
   OPENAI_OUTPUT_USD_PER_MTOK: z.coerce.number().nonnegative().default(0),
   OPENAI_TRANSCRIBE_MODEL: z.string().min(1).default("gpt-4o-mini-transcribe"),
+  /** Self-hosted reader (apps/reader). When set, files and voice notes are read there first and OpenAI is only the fallback. */
+  READER_URL: z.string().url().optional(),
+  READER_VOICE_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
   /** Flat estimate per voice note in micro-USD (the API bills by audio length, which we do not parse). */
   OPENAI_TRANSCRIBE_MICROS_PER_CALL: z.coerce.number().int().nonnegative().default(0),
   OPENAI_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),

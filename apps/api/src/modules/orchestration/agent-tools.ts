@@ -550,7 +550,7 @@ export class AgentToolsService {
           type: doc.document_type,
           expires: doc.expiry_date,
           reading: doc.analysis_status,
-          text_excerpt: doc.extracted_text ? clip(doc.extracted_text, 500) : null,
+          text_excerpt: doc.extracted_text ? clip(doc.extracted_text, 3000) : null,
         }),
       };
     }
