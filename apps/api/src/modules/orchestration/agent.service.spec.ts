@@ -65,6 +65,32 @@ describe("AgentService", () => {
     assert.match(r.answer!, /waiting for you to confirm:\nKFC/); // the model left it out, so code adds it
   });
 
+  it("asks what a list is when the model reads it as an expense after money talk", async () => {
+    const list = "1. Bathroom tiles\n2. Cleaner\n3. soap";
+    const history = [{ user: "spent 1500 on rent", assistant: "Saved expense: rent" }];
+    for (const c of [call("c1", "create_expense", { amount: "1500", merchant: "Bathroom tiles" }), call("c1", "create_expense", { amount: "", merchant: "Bathroom tiles" }), call("c1", "ask_what_to_save", {})]) {
+      const r = await agentWith([{ toolCalls: [c] }]).agent.run({ ...input(list), history });
+      assert.equal(r.askWhatToSave, true);
+      assert.equal(r.clarification, null);
+      assert.deepEqual(r.actions, []);
+    }
+    // an answer to the bot's own question is not a new thing
+    const answered = await agentWith([{ toolCalls: [call("c1", "create_expense", { amount: "1500", merchant: "Bathroom tiles" })] }, { content: null }]).agent.run({ ...input("bathroom tiles"), history: [{ user: "spent 1500", assistant: "What was it for?" }] });
+    assert.equal(answered.askWhatToSave, false);
+    assert.equal(answered.actions.length, 1);
+    // a request is never turned into that question
+    const request = await agentWith([{ toolCalls: [call("c1", "ask_what_to_save", {})] }, { content: "Which note?" }]).agent.run(input("show my notes"));
+    assert.equal(request.askWhatToSave, false);
+  });
+
+  it("does not ask for an amount after a stray yes", async () => {
+    const turn = () => [{ toolCalls: [call("c1", "create_expense", { amount: "4400", merchant: "Ahmed" })] }, { content: null }];
+    const r = await agentWith(turn()).agent.run({ ...input("yes"), history: [{ user: "change ahmed to 4300", assistant: "Updated expense." }] });
+    assert.match(r.clarification!, /not waiting/);
+    const answer = await agentWith(turn()).agent.run({ ...input("yes"), history: [{ user: "I was at ahmed for 4300", assistant: "Should I save 4400?" }] });
+    assert.match(answer.clarification!, /amount/);
+  });
+
   it("corrects a claimed change that no tool made", async () => {
     const { agent } = agentWith([{ content: "Updated note “gym”: text “tue”." }, { content: "Updated note “gym”: text “tue”." }]);
     const r = await agent.run(input("change my gym note to tue"));

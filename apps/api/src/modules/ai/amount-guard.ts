@@ -10,9 +10,11 @@ const SUFFIX_ZEROS: Record<string, number> = { k: 3, thousand: 3, lakh: 5, lac: 
 export function amountsInText(text: string, exponent: number): { amounts: number[]; marked: boolean } {
   const amounts: number[] = [];
   let marked = false;
-  for (const m of text.matchAll(/\d[\d.,]*\d|\d/g)) {
+  // The "1." and "2)" in front of list lines count the lines; they are not amounts.
+  const body = text.replace(/^([ \t]*)\(?\d{1,2}[.)](?=\s*\p{L}|\s+\S)/gmu, "$1");
+  for (const m of body.matchAll(/\d[\d.,]*\d|\d/g)) {
     const raw = m[0];
-    const after = text.slice((m.index ?? 0) + raw.length).match(/^\s?(k|thousand|lakh|lac|m|million|crore)\b/i);
+    const after = body.slice((m.index ?? 0) + raw.length).match(/^\s?(k|thousand|lakh|lac|m|million|crore)\b/i);
     const parsed = parseAmountText(raw, exponent);
     if (!parsed || parsed.minor <= 0) continue; // times, dates and phone numbers do not parse as amounts
     if (after || /[.,]/.test(raw)) marked = true;

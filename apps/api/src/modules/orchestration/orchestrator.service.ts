@@ -10,7 +10,7 @@ import { AMOUNT, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai
 import { dayFromWords } from "../../common/day-words";
 import { parsePeriodPhrase } from "../../common/period";
 import { parseSaveFollowUp } from "../documents/document-name";
-import { DocumentsService } from "../documents/documents.service";
+import { cleanFilename, DocumentsService } from "../documents/documents.service";
 import { AnalyticsService } from "../finance/analytics.service";
 import { ReportsService } from "../finance/reports.service";
 import { TransactionsService } from "../finance/transactions.service";
@@ -18,10 +18,11 @@ import { NotesService } from "../organizer/notes.service";
 import { RemindersService } from "../organizer/reminders.service";
 import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
-import { AgentFailedError, AgentService, CLAIMS_CHANGE as AGENT_CLAIMS, SERVER_RESULT, type AgentTurn } from "./agent.service";
+import { AgentFailedError, AgentService, CLAIMS_CHANGE as AGENT_CLAIMS, endsWithQuestion, SERVER_RESULT, type AgentTurn } from "./agent.service";
 import { asksForAll, saidByUser } from "./grounding";
 import { AgentToolsService } from "./agent-tools";
 import { ChangeService, type ChangeAction, type ChangeUndo } from "./changes.service";
+import { amountQuestion, asBareText, isServerQuestion, parseBareList, parseItemAmounts, parseTextChoice, pricedList, textQuestion, type BareText, type PricedItem, type TextChoice } from "./text-choice";
 import { isBareLink, linksIn, parseLinkSave } from "./link-save";
 
 export interface OrchestrationInput {
@@ -64,6 +65,16 @@ interface Target {
 interface ChoicePayload {
   action: ChangeAction;
   ids: string[];
+  /** What was asked, when nothing else records it, so a retried job asks the same again. */
+  question?: string;
+}
+
+/** Text sent without saying what it is, waiting for the user's choice or, for an expense, for what it cost. */
+interface TextPayload {
+  stage: "choose" | "amount";
+  text: string;
+  list: BareText;
+  question: string;
 }
 
 interface Entity {
@@ -155,13 +166,18 @@ export function parseDelete(text: string): { kind: ItemMatch["kind"] | null; que
 
 const MAX_FILES_PER_REPLY = 3;
 /** A menu answer ("2") is not an amount the user gave, so it must not support one later. */
-const MENU_NUMBER = /^\s*[1-4][.)]?\s*$/;
+const MENU_NUMBER = /^\s*[1-5][.)]?\s*$/;
 const CORRECTION = new RegExp(String.raw`^(?:that was|it was|change (?:that|it) to|correct(?:ion)?(?: it)?(?: to)?|actually|(?:no,?\s+)?(?:the )?(?:total|amount) (?:is|was|should be))\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*$`, "i");
 
 /** "spent 500 on lunch and remind me tomorrow..." is two requests; the command patterns would swallow the second into the first. */
 const COMPOUND = /\b(?:and|then|also|plus)\s+(?:then\s+)?(?:remind|note|task|add|tell|show|save|log|list|what|how|convert|set|create)\b/i;
 const looksCompound = (text: string): boolean => COMPOUND.test(text) && !/^(?:note|task|remind(?: me)?)\s*:/i.test(text);
 const CLAIMS_CHANGE = /\b(?:saved|added|created|recorded|logged|scheduled|updated|changed|transferred|deleted|done)\b/i;
+
+const expenseOf = (e: PricedItem): IntentAction => ({
+  type: "expense.create",
+  payload: { merchant: e.name, transaction_date: e.day, amount_minor: e.amount_minor, currency: e.currency, category: null, payment_method: null },
+});
 
 const isDateAction = (a: IntentAction): a is Extract<IntentAction, { type: "task.create" | "reminder.create" }> =>
   a.type === "reminder.create" || (a.type === "task.create" && !!a.payload.due_expression);
@@ -205,6 +221,13 @@ export class OrchestratorService {
 
     // Changing something already saved. These act on a specific earlier message and never go through the router.
     if (/^undo$/i.test(text)) return this.record(input, "undo", await this.undo(input));
+    // The answer to "what should I do with this?". Before corrections: "it was 4500" is then the price being asked for.
+    const waiting = await this.openText(input.userId);
+    if (waiting) {
+      const answered = await this.answerText(input, user, waiting.payload, text);
+      await this.closePending(waiting.id, answered ? "confirmed" : "cancelled"); // without an answer the user moved on
+      if (answered) return answered;
+    }
     const fix = text.match(CORRECTION);
     if (fix) return this.correct(input, fix[1]!, fix[2], fix[3]);
 
@@ -284,6 +307,10 @@ export class OrchestratorService {
     // goes to the tool-calling agent when a model is configured and the user's daily AI budget allows it.
     const byRules = routeByRules(routerInput);
     const unrecognised = byRules.actions.length === 1 && byRules.actions[0]!.type === "clarify" && byRules.actions[0]!.payload.question === HELP;
+    if (unrecognised) {
+      const list = parseBareList(text);
+      if (list && !(await this.justAsked(input))) return this.askText(input, text, list);
+    }
     if (this.agent.enabled && routerInput.aiAllowed && (unrecognised || looksCompound(text))) return this.runAgent(input, user, routerInput);
 
     let routed;
@@ -323,7 +350,7 @@ export class OrchestratorService {
         text: input.text,
         expenseCategories: ri.expenseCategories,
         incomeCategories: ri.incomeCategories,
-        history: await this.history(input),
+        history: (await this.history(input)).filter((h) => !isServerQuestion(h.assistant)),
       });
     } catch (err) {
       if (err instanceof AgentFailedError) {
@@ -334,6 +361,8 @@ export class OrchestratorService {
     }
     await this.aiUsage.addCost(input.userId, res.costMicros);
     this.log.log(`agent: ${res.steps} step(s), ${res.actions.length} write(s), reads=${res.readsUsed}`);
+
+    if (res.askWhatToSave) return this.askText(input, input.text.trim(), asBareText(input.text));
 
     const guarded = guardAmounts(input.text, { actions: res.actions, needs_clarification: false });
     if (guarded.needs_clarification) {
@@ -387,18 +416,76 @@ export class OrchestratorService {
     const kind = deletes[0]!.payload.kind;
     const ask = await this.changes.askDelete({ userId: input.userId, today: ri.today, timezone: ri.timezone }, kind, deletes.filter((a) => a.payload.kind === kind).map((a) => a.payload));
     if (!ask) return this.done("I only delete several things at once when I'm sure which ones. Name them, or say for example \"delete all expenses from today\".");
-    await this.saveChoice(input, "confirm_items", { action: { type: "item.delete", payload: { kind, query: "", all: true } }, ids: ask.found.map((f) => f.id) });
     const rest = deletes.some((a) => a.payload.kind !== kind) || actions.length > deletes.length;
-    return this.done(rest ? `${ask.text}\nI'll do one thing at a time, so send the rest after this.` : ask.text);
+    const question = rest ? `${ask.text}\nI'll do one thing at a time, so send the rest after this.` : ask.text;
+    await this.saveChoice(input, "confirm_items", { action: { type: "item.delete", payload: { kind, query: "", all: true } }, ids: ask.found.map((f) => f.id), question });
+    return this.done(question);
   }
 
   /** Opens a question about saved records; only the latest one can be answered. */
-  private async saveChoice(input: OrchestrationInput, type: "pick_item" | "confirm_items", payload: ChoicePayload): Promise<void> {
-    await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open'", [input.userId]);
+  private async saveChoice(input: OrchestrationInput, type: "pick_item" | "confirm_items" | "save_text", payload: ChoicePayload | TextPayload): Promise<void> {
+    await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items', 'save_text') AND status = 'open'", [input.userId]);
     await this.pool.query(
       `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
       [input.userId, input.inboundMessageId, type, JSON.stringify(payload), PENDING_TTL_MINUTES],
     );
+  }
+
+  // ---------- text sent without saying what it is ----------
+
+  private async askText(input: OrchestrationInput, text: string, list: BareText): Promise<OrchestrationResult> {
+    const question = textQuestion(list);
+    await this.saveChoice(input, "save_text", { stage: "choose", text, list, question });
+    return { status: "done", error: "needs_clarification", reply: question };
+  }
+
+  private async openText(userId: string): Promise<{ id: string; payload: TextPayload } | null> {
+    const row = (
+      await this.pool.query<{ id: string; payload_json: TextPayload }>(
+        "SELECT id, payload_json FROM pending_actions WHERE user_id = $1 AND action_type = 'save_text' AND status = 'open' AND expires_at > now() ORDER BY expires_at DESC LIMIT 1",
+        [userId],
+      )
+    ).rows[0];
+    return row ? { id: row.id, payload: row.payload_json } : null;
+  }
+
+  /** Null when the message doesn't answer the open question. */
+  private async answerText(input: OrchestrationInput, user: UserRow, p: TextPayload, answer: string): Promise<OrchestrationResult | null> {
+    const choice: TextChoice | null = parseTextChoice(answer);
+    if (p.stage === "amount") {
+      if (choice?.kind === "ignore" && !/\d/.test(answer)) return this.done("Okay, I didn't save it.");
+      const priced = parseItemAmounts(answer, p.list, user.default_currency, todayInTimeZone(user.timezone));
+      return priced && this.run(input, user, priced.map(expenseOf), 1);
+    }
+    if (!choice) return null;
+    switch (choice.kind) {
+      case "ignore":
+        return this.done("Okay, I didn't save it.");
+      case "unclear":
+        return this.askText(input, p.text, p.list);
+      case "note":
+        return this.run(input, user, [{ type: "note.create", payload: { title: choice.name ?? p.list.title, content: p.text, tags: [] } } as IntentAction], 1);
+      case "tasks":
+        return this.run(input, user, p.list.items.map((title) => ({ type: "task.create", payload: { title: title.slice(0, 200) } }) as IntentAction), 1);
+      case "expense": {
+        const priced = pricedList(p.list, user.default_currency);
+        if (priced) return this.run(input, user, priced.map(expenseOf), 1);
+        const question = amountQuestion(p.list);
+        await this.saveChoice(input, "save_text", { ...p, stage: "amount", question });
+        return { status: "done", error: "needs_clarification", reply: question };
+      }
+      case "document": {
+        const name = choice.name ?? p.list.title ?? this.clip(p.list.items.join(", "), 40);
+        const { document, created } = await this.documents.store(input.userId, Buffer.from(p.text, "utf8"), cleanFilename(name));
+        const title = this.clip(document.title, 60);
+        return this.record(input, "document.save", this.done(created ? `Saved “${title}” to your documents.` : `That's already in your documents as “${title}”.`), { type: "document.save", payload: { title: document.title } });
+      }
+    }
+  }
+
+  /** The bot's last message, in the past half hour, ended with a question that this one may answer. */
+  private async justAsked(input: OrchestrationInput): Promise<boolean> {
+    return endsWithQuestion((await this.history(input)).at(-1)?.assistant);
   }
 
   /**

@@ -225,7 +225,15 @@ export const CHANGE_TOOLS: ToolSpec[] = [
 ];
 WRITE_TOOLS.push(...CHANGE_TOOLS);
 
-export const TOOL_SPECS: ToolSpec[] = [...READ_TOOLS, ...WRITE_TOOLS];
+/** Neither reads nor writes: the server asks the user whether their text is a note, document, expense or task. */
+export const ASK_WHAT_TO_SAVE = "ask_what_to_save";
+const ASK_TOOL: ToolSpec = {
+  name: ASK_WHAT_TO_SAVE,
+  description: "Use when the user's message is only content (a list, a fact, a text) with no word on what to do with it. The server shows the choices: note, document, expense, task.",
+  parameters: obj({}),
+};
+
+export const TOOL_SPECS: ToolSpec[] = [...READ_TOOLS, ...WRITE_TOOLS, ASK_TOOL];
 const WRITE_NAMES = new Set(WRITE_TOOLS.map((t) => t.name));
 export const isWriteTool = (name: string) => WRITE_NAMES.has(name);
 

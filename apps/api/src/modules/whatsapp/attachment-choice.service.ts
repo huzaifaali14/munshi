@@ -73,7 +73,8 @@ export class AttachmentChoiceService {
     const { rowCount } = await this.pool.query(
       `SELECT 1 FROM inbound_messages m
         WHERE m.user_id = $1 AND m.seq > (SELECT seq FROM inbound_messages WHERE id = $3) AND m.seq < (SELECT seq FROM inbound_messages WHERE id = $2)
-          AND (($4 AND (m.reply_text LIKE '%Which one should I send?%'
+          AND (EXISTS (SELECT 1 FROM pending_actions p WHERE p.inbound_message_id = m.id AND p.action_type IN ('save_text', 'pick_item', 'confirm_items') AND p.status = 'open' AND p.expires_at > now())
+               OR ($4 AND (m.reply_text LIKE '%Which one should I send?%'
                         OR EXISTS (SELECT 1 FROM pending_actions p WHERE p.inbound_message_id = m.id AND p.action_type = 'date_clarification' AND p.status = 'open' AND p.expires_at > now())))
                OR (NOT $4 AND m.text ~* 'https?://'))
         LIMIT 1`,
