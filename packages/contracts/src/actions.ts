@@ -83,6 +83,8 @@ export const itemChangesSchema = z.object({
   category: z.string().trim().max(100).nullish(),
   /** A note's new text. */
   content: z.string().trim().min(1).max(5000).nullish(),
+  /** Notes only: text added at the end, keeping what is there. */
+  append: z.string().trim().min(1).max(2000).nullish(),
   /** Tasks only. */
   status: z.enum(["done", "open"]).nullish(),
 });

@@ -1,5 +1,5 @@
 import { HttpException, Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { CHANGE_ACTIONS, formatMoney, intentActionSchema, type Expense, type IntentAction } from "@munshi/contracts";
+import { CHANGE_ACTIONS, formatMoney, intentActionSchema, type Expense, type IntentAction, type ItemMatch } from "@munshi/contracts";
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
@@ -7,6 +7,8 @@ import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
 import { guardAmounts } from "../ai/amount-guard";
 import { AMOUNT, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
+import { dayFromWords } from "../../common/day-words";
+import { parsePeriodPhrase } from "../../common/period";
 import { parseSaveFollowUp } from "../documents/document-name";
 import { DocumentsService } from "../documents/documents.service";
 import { AnalyticsService } from "../finance/analytics.service";
@@ -16,7 +18,8 @@ import { NotesService } from "../organizer/notes.service";
 import { RemindersService } from "../organizer/reminders.service";
 import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
-import { AgentFailedError, AgentService, type AgentTurn } from "./agent.service";
+import { AgentFailedError, AgentService, CLAIMS_CHANGE as AGENT_CLAIMS, SERVER_RESULT, type AgentTurn } from "./agent.service";
+import { asksForAll, saidByUser } from "./grounding";
 import { AgentToolsService } from "./agent-tools";
 import { ChangeService, type ChangeAction, type ChangeUndo } from "./changes.service";
 import { isBareLink, linksIn, parseLinkSave } from "./link-save";
@@ -54,7 +57,7 @@ interface Target {
   /** Set when the target message changed a receipt's category (undo restores it instead of deleting the expense). */
   recategorized?: RecategorizeUndo;
   /** Set when the target message edited, deleted, restored or confirmed records by name. */
-  change?: ChangeUndo;
+  changes?: ChangeUndo[];
 }
 
 /** A list the user was asked to pick from ("which one?") or to confirm ("delete these 5?"). */
@@ -113,6 +116,7 @@ const REVIEW_YES = /^(?:confirm(?:ed)?|yes|yep|yeah|ok(?:ay)?|correct|right|(?:y
 export function choiceAnswer(kind: "pick" | "confirm", count: number, text: string): number | "all" | "cancel" | null {
   const t = text.trim().toLowerCase();
   if (/^(?:no|nope|cancel|stop|never ?mind|don'?t|leave it)[.!]?$/.test(t)) return "cancel";
+  if (kind === "pick" && count === 1 && /^(?:yes|y|yeah|yep|ok(?:ay)?|sure|that one|this one)[.!]?$/.test(t)) return 1;
   if (kind === "confirm") return /^(?:yes|y|yeah|yep|ok(?:ay)?|sure|confirm|go ahead|do it|yes,? (?:delete|do it|go ahead)(?: them| it)?)[.!]?$/.test(t) ? "all" : null;
   if (/^(?:all|all of them|both|every one|everything)[.!]?$/.test(t)) return "all";
   const n = t.match(/^(?:number\s+|no\.?\s*|#|the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+one)?[.)]?$/);
@@ -120,6 +124,35 @@ export function choiceAnswer(kind: "pick" | "confirm", count: number, text: stri
   const i = Number(n[1]);
   return i >= 1 && i <= count ? i : null;
 }
+const BULK_DELETE = /^(?:please\s+)?(?:delete|remove|clear|erase)\s+(?:all|every)\s+(?:of\s+)?(?:my\s+|the\s+)?(expense|income|note|task|todo|reminder|document|doc)s?(?:\s+(.+?))?[.!]?$/i;
+
+/** "delete all expenses from yesterday". Null when more is said than a kind and a date; the agent handles that. */
+export function parseBulkDelete(text: string, today: string): ItemMatch | null {
+  const m = text.trim().match(BULK_DELETE);
+  if (!m) return null;
+  const noun = m[1]!.toLowerCase();
+  const kind = noun === "todo" ? "task" : noun === "doc" ? "document" : (noun as ItemMatch["kind"]);
+  const period = m[2]?.replace(/^(?:(?:i\s+)?(?:added|saved|made|created)\s+)?(?:from|in|on|of|for|during)?\s*/i, "").trim() || null;
+  if (period && !parsePeriodPhrase(period) && !dayFromWords(period, today, "past")) return null;
+  return { kind, query: "", period, all: true };
+}
+
+const ONE_DELETE = /^(?:please\s+)?(?:can you\s+)?(?:delete|remove|erase)\s+(.+?)(?:\s+from\s+(?:my\s+|the\s+)?(expense|income|note|task|todo|reminder|document|doc)s?)?(?:\s+please)?[.!?]?$/i;
+const KIND_WORD = /^(.*?)\s*\b(expense|income|note|task|todo|reminder|document|doc)\b$/i;
+/** Words that need the conversation, a part of a record, or a second request to be understood: the agent handles those. */
+const NEEDS_CONTEXT = /\b(?:it|that|this|them|those|these|one|ones|last|latest|previous|recent|newest|oldest|first|second|third|biggest|largest|smallest|all|every|everything|both|then|or|except|but|from|in|inside|out of|word|line|category|photo|undo)\b/i;
+
+/** "delete the uber expense", "delete Tile Bill (Invoice) - Added on 2026-12-04". Null when a name alone doesn't say what is meant. */
+export function parseDelete(text: string): { kind: ItemMatch["kind"] | null; query: string } | null {
+  const m = text.trim().match(ONE_DELETE);
+  if (!m || text.includes("\n") || looksCompound(text)) return null;
+  const tail = m[1]!.match(KIND_WORD);
+  const noun = (m[2] ?? tail?.[2])?.toLowerCase();
+  const kind = noun === "todo" ? "task" : noun === "doc" ? "document" : ((noun as ItemMatch["kind"] | undefined) ?? null);
+  const query = (m[2] ? m[1]! : tail ? tail[1]! : m[1]!).replace(/^(?:the|my|an?)(?:\s+|$)/i, "").replace(/[*_“”"]/g, "").trim();
+  return query.length < 2 || query.length > 200 || NEEDS_CONTEXT.test(query) ? null : { kind, query };
+}
+
 const MAX_FILES_PER_REPLY = 3;
 /** A menu answer ("2") is not an amount the user gave, so it must not support one later. */
 const MENU_NUMBER = /^\s*[1-4][.)]?\s*$/;
@@ -195,6 +228,17 @@ export class OrchestratorService {
     if (REVIEW_YES.test(text)) {
       const waiting = await this.reviewWaiting(input);
       if (waiting) return this.run(input, user, [{ type: "expense.confirm", payload: { kind: "expense", query: "", all: false, ids: [waiting] } }], 1);
+    }
+
+    // "delete all expenses from today": the same list and question every time, whatever the model would make of it.
+    const bulk = parseBulkDelete(text, todayInTimeZone(user.timezone));
+    if (bulk) return this.run(input, user, [{ type: "item.delete", payload: bulk }], 1);
+
+    // "delete the uber expense": a name that fits one kind of record needs no model to find it.
+    const del = parseDelete(text);
+    if (del) {
+      const kind = await this.changes.kindNamed({ userId: input.userId, today: todayInTimeZone(user.timezone), timezone: user.timezone }, del.query, del.kind);
+      if (kind) return this.run(input, user, [{ type: "item.delete", payload: { kind, query: del.query, all: false } }], 1);
     }
 
     // "save this link ..." or, after sending one, "save it as docs". A photo sent after the link is what "it" means instead.
@@ -301,14 +345,60 @@ export class OrchestratorService {
     // A model talked into a change by injected text tends to report it as done; that claim is false once the change was refused.
     // Without a read there is nothing to report either, only the model's own explanation of the refusal.
     if (res.blockedWrite && res.answer && (!res.readsUsed || CLAIMS_CHANGE.test(res.answer))) res = { ...res, answer: null };
+    // The model sometimes repeats a change from an earlier message along with the new one; that one was already done.
+    // Asking for the same thing again in this message is a real request (there may be a second "tea").
+    const repeats = await this.recentChanges(input);
+    const seen = new Set<string>();
+    const edits = res.actions.some((a) => a.type === "item.update");
+    const fresh = res.actions.filter((a) => {
+      if (!CHANGE_ACTIONS.has(a.type)) return true;
+      // An edit sometimes comes with a confirmation nobody asked for.
+      if (a.type === "expense.confirm" && edits && !/\b(?:confirm|approve|correct|right|ok(?:ay)?|yes|good)\b/i.test(input.text)) return false;
+      const key = changeKey(a);
+      const query = (a.payload as ItemMatch).query;
+      if (seen.has(key) || (repeats.has(key) && query && !saidByUser(query, [input.text]))) return false;
+      seen.add(key);
+      return true;
+    });
+    if (fresh.length === 0 && res.actions.length > 0 && !res.answer && !res.clarification) return this.done("That's already done.");
+    res = { ...res, actions: fresh };
     if (res.actions.length === 0) {
       const reply = [res.clarification ?? res.answer ?? (blocked ? null : HELP_TEXT), blocked].filter(Boolean).join("\n\n");
       return { status: "done", error: res.clarification ? "clarification" : null, reply: reply.slice(0, MAX_REPLY_CHARS) };
     }
 
+    const asked = await this.askBulkDelete(input, ri, res.actions);
+    if (asked) return asked;
+
     const done = await this.run(input, user, res.actions, 1);
-    const extra = [res.readsUsed ? res.answer : null, res.clarification, blocked].filter(Boolean).join("\n");
+    // The server already said what it changed; a model line saying the same (or more) is dropped.
+    const extra = [res.readsUsed && res.answer && !AGENT_CLAIMS.test(res.answer) ? res.answer : null, res.clarification, blocked].filter(Boolean).join("\n");
     return extra ? { ...done, reply: `${done.reply}\n${extra}`.slice(0, MAX_REPLY_CHARS) } : done;
+  }
+
+  /**
+   * Several deletes from one message are only run at once when the user named each record in it ("delete the tea and the
+   * samosa"). Otherwise ("delete all expenses from today", split up by the model) they are listed and wait for "yes".
+   */
+  private async askBulkDelete(input: OrchestrationInput, ri: { today: string; timezone: string }, actions: IntentAction[]): Promise<OrchestrationResult | null> {
+    const deletes = actions.filter((a): a is Extract<IntentAction, { type: "item.delete" }> => a.type === "item.delete");
+    if (deletes.length < 2) return null;
+    if (!asksForAll(input.text) && deletes.every((a) => a.payload.query && saidByUser(a.payload.query, [input.text]))) return null;
+    const kind = deletes[0]!.payload.kind;
+    const ask = await this.changes.askDelete({ userId: input.userId, today: ri.today, timezone: ri.timezone }, kind, deletes.filter((a) => a.payload.kind === kind).map((a) => a.payload));
+    if (!ask) return this.done("I only delete several things at once when I'm sure which ones. Name them, or say for example \"delete all expenses from today\".");
+    await this.saveChoice(input, "confirm_items", { action: { type: "item.delete", payload: { kind, query: "", all: true } }, ids: ask.found.map((f) => f.id) });
+    const rest = deletes.some((a) => a.payload.kind !== kind) || actions.length > deletes.length;
+    return this.done(rest ? `${ask.text}\nI'll do one thing at a time, so send the rest after this.` : ask.text);
+  }
+
+  /** Opens a question about saved records; only the latest one can be answered. */
+  private async saveChoice(input: OrchestrationInput, type: "pick_item" | "confirm_items", payload: ChoicePayload): Promise<void> {
+    await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open'", [input.userId]);
+    await this.pool.query(
+      `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
+      [input.userId, input.inboundMessageId, type, JSON.stringify(payload), PENDING_TTL_MINUTES],
+    );
   }
 
   /**
@@ -317,8 +407,9 @@ export class OrchestratorService {
    */
   private async history(input: OrchestrationInput): Promise<AgentTurn[]> {
     const rows = (
-      await this.pool.query<{ text: string | null; message_type: string; reply_text: string }>(
-        `SELECT text, message_type, reply_text FROM inbound_messages
+      await this.pool.query<{ text: string | null; message_type: string; reply_text: string; acted: boolean }>(
+        `SELECT text, message_type, reply_text, EXISTS (SELECT 1 FROM message_actions m WHERE m.inbound_message_id = inbound_messages.id AND m.status = 'done') AS acted
+           FROM inbound_messages
           WHERE user_id = $1 AND (text IS NOT NULL OR message_type IN ('image', 'document')) AND reply_text IS NOT NULL
             AND seq < (SELECT seq FROM inbound_messages WHERE id = $2) AND received_at > now() - interval '30 minutes'
           ORDER BY seq DESC LIMIT $3`,
@@ -328,7 +419,7 @@ export class OrchestratorService {
     return rows.reverse().map((r) => {
       const marker = r.message_type === "image" ? "(sent a photo)" : r.message_type === "document" ? "(sent a file)" : null;
       const text = r.text?.slice(0, 1000) ?? "";
-      return { user: marker ? `${marker}${text ? ` ${text}` : ""}` : text, assistant: r.reply_text.slice(0, 1000), userWords: MENU_NUMBER.test(text) ? "" : text };
+      return { user: marker ? `${marker}${text ? ` ${text}` : ""}` : text, assistant: `${r.acted ? `${SERVER_RESULT} ` : ""}${r.reply_text.slice(0, 1000)}`, userWords: MENU_NUMBER.test(text) ? "" : text };
     });
   }
 
@@ -368,10 +459,10 @@ export class OrchestratorService {
       candidates.push(...recent.rows.map((r) => r.id));
     }
     for (const id of candidates) {
-      const change = await this.changeOf(input.userId, id);
-      if (change) {
+      const changes = await this.changesOf(input.userId, id);
+      if (changes.length) {
         const age = (await this.pool.query<{ m: number }>("SELECT extract(epoch FROM now() - received_at) / 60 AS m FROM inbound_messages WHERE id = $1", [id])).rows[0]!.m;
-        return { inboundId: id, entities: [], ageMinutes: Number(age), change };
+        return { inboundId: id, entities: await this.liveEntities(input.userId, id), ageMinutes: Number(age), changes };
       }
       const correction = await this.correctionOf(input.userId, id);
       const recategorized = correction ? null : await this.recategorizationOf(input.userId, id);
@@ -395,16 +486,28 @@ export class OrchestratorService {
     return row && !row.payload_json.reverted ? row.payload_json : null;
   }
 
-  /** The by-name change a message made, unless it has already been undone. */
-  private async changeOf(userId: string, inboundId: string): Promise<ChangeUndo | null> {
-    const row = (
+  /** The by-name changes a message made, newest first, without those already undone. */
+  private async changesOf(userId: string, inboundId: string): Promise<ChangeUndo[]> {
+    const rows = (
       await this.pool.query<{ payload_json: { undo_change?: ChangeUndo } }>(
-        "SELECT payload_json FROM message_actions WHERE user_id = $1 AND inbound_message_id = $2 AND payload_json ? 'undo_change' AND status = 'done' ORDER BY seq DESC LIMIT 1",
+        "SELECT payload_json FROM message_actions WHERE user_id = $1 AND inbound_message_id = $2 AND payload_json ? 'undo_change' AND status = 'done' ORDER BY seq DESC",
         [userId, inboundId],
       )
-    ).rows[0];
-    const undo = row?.payload_json.undo_change;
-    return undo && !undo.reverted ? undo : null;
+    ).rows;
+    return rows.map((r) => r.payload_json.undo_change!).filter((u) => !u.reverted);
+  }
+
+  /** By-name changes done (and not undone) by this user's earlier messages in the undo window. */
+  private async recentChanges(input: OrchestrationInput): Promise<Set<string>> {
+    const rows = (
+      await this.pool.query<{ payload_json: IntentAction & { undo_change?: ChangeUndo } }>(
+        `SELECT m.payload_json FROM message_actions m JOIN inbound_messages i ON i.id = m.inbound_message_id
+          WHERE m.user_id = $1 AND m.inbound_message_id <> $2 AND m.status = 'done' AND m.payload_json ? 'undo_change'
+            AND i.received_at > now() - make_interval(mins => $3)`,
+        [input.userId, input.inboundMessageId, UNDO_WINDOW_MINUTES],
+      )
+    ).rows;
+    return new Set(rows.filter((r) => !r.payload_json.undo_change?.reverted).map((r) => changeKey(r.payload_json)));
   }
 
   private async recategorizationOf(userId: string, inboundId: string): Promise<RecategorizeUndo | null> {
@@ -457,13 +560,22 @@ export class OrchestratorService {
     if (target.ageMinutes > UNDO_WINDOW_MINUTES) {
       return this.done(`Undo works for ${UNDO_WINDOW_MINUTES} minutes after saving. You can delete it in the dashboard.`);
     }
-    if (target.change) {
-      const text = await this.changes.revert(input.userId, target.change);
+    let changedBack: string | null = null;
+    if (target.changes) {
+      // Same kind of change several times ("delete the tea and the samosa") is put back and reported as one.
+      const groups: ChangeUndo[] = [];
+      for (const c of target.changes) {
+        const last = groups[groups.length - 1];
+        if (last?.op === c.op) last.items = [...c.items, ...last.items];
+        else groups.push({ op: c.op, items: [...c.items] });
+      }
+      const texts: string[] = [];
+      for (const g of groups) texts.push(await this.changes.revert(input.userId, g));
       await this.pool.query(
         `UPDATE message_actions SET payload_json = jsonb_set(payload_json, '{undo_change,reverted}', 'true') WHERE inbound_message_id = $1 AND payload_json ? 'undo_change'`,
         [target.inboundId],
       );
-      return this.done(text);
+      changedBack = texts.join("\n");
     }
     if (target.correction) {
       const c = target.correction;
@@ -500,7 +612,7 @@ export class OrchestratorService {
       }
     }
     const undone = removed.length ? `Undone: ${removed.join("; ")}.` : null;
-    return this.done([reverted, undone].filter(Boolean).join("\n") || "That was already removed.");
+    return this.done([changedBack, reverted, undone].filter(Boolean).join("\n") || "That was already removed.");
   }
 
   private async correct(input: OrchestrationInput, amount: string, suffix: string | undefined, currencyWord: string | undefined): Promise<OrchestrationResult> {
@@ -532,6 +644,14 @@ export class OrchestratorService {
   // ---------- running actions ----------
 
   /** Resolves dates first: if anything is ambiguous, nothing is executed and one question is asked. */
+  /** Saves text read from a photo or file the user asked to keep as a note. Recorded like any other action, so "undo" works. */
+  async saveNote(input: OrchestrationInput, title: string | null, content: string): Promise<OrchestrationResult> {
+    const replay = await this.replayIfHandled(input);
+    if (replay) return replay;
+    const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [input.userId])).rows[0]!;
+    return this.run(input, user, [{ type: "note.create", payload: { title: title ?? undefined, content: content.slice(0, 20_000), tags: [] } } as IntentAction], 1);
+  }
+
   private async run(input: OrchestrationInput, user: UserRow, actions: IntentAction[], attempts: number): Promise<OrchestrationResult> {
     const now = Date.now();
     for (let i = 0; i < actions.length; i++) {
@@ -609,7 +729,7 @@ export class OrchestratorService {
           key,
           "whatsapp",
         );
-        return { text: `Saved expense: ${p.merchant ?? "Expense"} · ${formatMoney(p.amount_minor, p.currency)}${category ? ` · ${category}` : ""}`, entityType: "transaction", entityId: e.id };
+        return { text: `Saved expense: ${p.merchant ?? "Expense"} · ${formatMoney(p.amount_minor, p.currency)}${category ? ` · ${category}` : ""}${dayNote(p.transaction_date, today)}`, entityType: "transaction", entityId: e.id };
       }
       case "income.create": {
         const p = action.payload;
@@ -620,12 +740,12 @@ export class OrchestratorService {
           key,
           "whatsapp",
         );
-        return { text: `Saved income: ${p.source} · ${formatMoney(p.amount_minor, p.currency)}`, entityType: "transaction", entityId: i.id };
+        return { text: `Saved income: ${p.source} · ${formatMoney(p.amount_minor, p.currency)}${dayNote(p.received_on, today)}`, entityType: "transaction", entityId: i.id };
       }
       case "note.create": {
         const n = await this.notes.create(userId, { content: action.payload.content, title: action.payload.title ?? null, tags: action.payload.tags }, key);
         const links = linksIn(n.content);
-        const text = links.join("\n") === n.content ? `Saved ${links.length > 1 ? "the links" : "the link"} to your notes${n.title ? ` as “${this.clip(n.title, 60)}”` : ""}:\n${this.clip(n.content, 300)}` : `Note saved: "${this.clip(n.content, 60)}"`;
+        const text = links.join("\n") === n.content ? `Saved ${links.length > 1 ? "the links" : "the link"} to your notes${n.title ? ` as “${this.clip(n.title, 60)}”` : ""}:\n${this.clip(n.content, 300)}` : `Note saved${n.title ? ` as “${this.clip(n.title, 60)}”` : ""}: "${this.clip(n.content, 60)}"`;
         return { text, entityType: "note", entityId: n.id };
       }
       case "task.create": {
@@ -696,12 +816,7 @@ export class OrchestratorService {
           return { text: out.text };
         }
         if (out.kind === "pick" || out.kind === "confirm") {
-          const payload: ChoicePayload = { action, ids: out.found.map((f) => f.id) };
-          await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open'", [userId]);
-          await this.pool.query(
-            `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
-            [userId, input.inboundMessageId, out.kind === "pick" ? "pick_item" : "confirm_items", JSON.stringify(payload), PENDING_TTL_MINUTES],
-          );
+          await this.saveChoice(input, out.kind === "pick" ? "pick_item" : "confirm_items", { action, ids: out.found.map((f) => f.id) });
         }
         return { text: out.text, skipped: true };
       }
@@ -906,4 +1021,17 @@ export class OrchestratorService {
     const message = typeof r === "string" ? r : ((r as { message?: unknown }).message ?? err.message);
     return String(Array.isArray(message) ? message[0] : message).slice(0, 120);
   }
+}
+
+/** " · 7 Dec 2026" when a record is dated another day than today, so a misread date shows in the reply. */
+function dayNote(day: string | null | undefined, today: string): string {
+  if (!day || day === today) return "";
+  return ` · ${new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`;
+}
+
+/** What a by-name change does, ignoring how the server stored it: same type, record words and new values. */
+function changeKey(a: IntentAction): string {
+  const p = a.payload as { kind?: string; query?: string; period?: string | null; amount?: string | null; all?: boolean; changes?: Record<string, unknown> | null };
+  const changes = Object.entries(p.changes ?? {}).filter(([, v]) => v != null).sort(([x], [y]) => x.localeCompare(y));
+  return JSON.stringify([a.type, p.kind, (p.query ?? "").trim().toLowerCase(), p.period ?? null, p.amount ?? null, !!p.all, changes]);
 }

@@ -8,7 +8,7 @@ import { PERIODS, resolvePeriod } from "../../common/period";
 import { addDaysIso, nearestWeekday, WEEKDAYS, weekdayOf, type Weekday } from "../../common/time";
 import type { ToolSpec } from "../ai/agent-chat";
 import { currencyOf } from "../ai/rule-router";
-import { AnalyticsService } from "../finance/analytics.service";
+import { AnalyticsService, AWAITING_REVIEW, merchantNames } from "../finance/analytics.service";
 import { SearchService } from "../search/search.service";
 
 export interface ToolContext {
@@ -20,10 +20,14 @@ export interface ToolContext {
 
 export interface ReadResult {
   content: string;
+  /** Something the user has to be told, added to the reply by code when the model leaves it out. */
+  notice?: string;
 }
 
 export type WriteProposal = { action: IntentAction } | { error: string };
 
+/** Receipt line items shown per record. */
+const MAX_LINE_ITEMS = 40;
 const MAX_ROWS = 25;
 /** "This receipt" / "the PDF I just sent" means an attachment from the last half hour. */
 const RECENT_ATTACHMENT_MINUTES = 30;
@@ -73,11 +77,11 @@ export const READ_TOOLS: ToolSpec[] = [
   },
   {
     name: "list_transactions",
-    description: "List individual expenses and/or income records. For totals, rankings and averages use spending_analytics instead.",
+    description: "List individual expenses and/or income records, with the items bought when they came from a receipt. Use it with merchant for \"what did I buy at X\". For totals, rankings and averages use spending_analytics instead.",
     parameters: obj({
       type: { type: "string", enum: ["expense", "income", "all"], description: "Default expense." },
       ...RANGE_PROPS,
-      merchant: { type: "string", description: "Merchant or payer name contains this." },
+      merchant: { type: "string", description: "Shop or payer in the user's words; close spellings are found too." },
       category: { type: "string" },
       near_amount: { type: "string", description: "A rough amount (\"near 20k\", \"almost 20000\", \"around 500\"), as the user wrote it: \"20k\". Finds amounts within 15%." },
       min_amount: { type: "string", description: "\"more than 5000\": the number as written." },
@@ -152,7 +156,7 @@ export const WRITE_TOOLS: ToolSpec[] = [
   },
   {
     name: "set_receipt_category",
-    description: "Change the category of the expense saved from the user's most recent receipt photo. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
+    description: "Only for the expense saved from the receipt photo the user just sent (\"put this under travel\"). To change the category of an expense the user names (\"move cafe flo to food\"), use update_item with changes.category instead. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
     parameters: obj({ category: { type: "string" } }, ["category"]),
   },
   {
@@ -190,7 +194,8 @@ const CHANGES_PROP = {
     currency: { type: "string" },
     when: { type: "string", description: "New date or time in the user's words: an expense's date, a task's due date, a reminder's time, a document's expiry (\"none\" to clear it)." },
     category: { type: "string", description: "One of the user's categories." },
-    content: { type: "string", description: "A note's new text." },
+    content: { type: "string", description: "A note's whole new text, replacing the old text. Only when the user gives the full new text." },
+    append: { type: "string", description: "Notes: text to add to the end, keeping the rest (\"add X to my diet note\")." },
     status: { type: "string", enum: ["done", "open"], description: "Tasks: done to tick it off, open to reopen." },
   },
 };
@@ -247,13 +252,21 @@ function rangeOf(args: { period?: (typeof PERIODS)[number]; weekday?: Weekday; f
 class ToolArgError extends Error {}
 
 // No `ids` here: which record is meant is decided by the server, never by the model.
-const matchArgs = z.object({
+const PLACEHOLDER_NAME = /^\s*[(*_]*\s*(?:no title|untitled|none|n\/a|null)\s*[)*_]*\s*$/i;
+const matchShape = z.object({
   kind: z.enum(ITEM_KINDS),
   name: z.string().trim().max(200).default(""),
   amount: z.union([z.string(), z.number()]).transform(String).optional(),
   when: z.string().trim().max(40).optional(),
   all: z.boolean().optional(),
 });
+/** Models sometimes put the record's text in amount, or copy "(no title)" from a list; both describe the record by name. */
+function tidyMatch<T extends { name: string; amount?: string }>(a: T): T {
+  const name = PLACEHOLDER_NAME.test(a.name) ? "" : a.name;
+  if (a.amount && !/\d/.test(a.amount)) return { ...a, name: `${name} ${a.amount}`.trim().slice(0, 200), amount: undefined };
+  return { ...a, name };
+}
+const matchArgs = matchShape.transform(tidyMatch);
 
 const NEAR_SHARE = 0.15;
 
@@ -304,7 +317,9 @@ export class AgentToolsService {
           const a = z.object({ operation: z.string(), params: z.record(z.unknown()).default({}) }).parse(rawArgs);
           const day = z.enum(WEEKDAYS).safeParse(a.params.weekday);
           if (day.success) a.params.from = a.params.to = nearestWeekday(day.data, ctx.today, "past");
-          return { content: await this.analytics.answer(ctx.userId, a.operation, a.params) };
+          const content = await this.analytics.answer(ctx.userId, a.operation, a.params);
+          const at = content.indexOf(AWAITING_REVIEW);
+          return { content, ...(at >= 0 ? { notice: content.slice(at) } : {}) };
         }
         case "convert_currency": {
           const a = z.object({ amount: z.union([z.string(), z.number()]).transform(String), from: z.string(), to: z.string() }).parse(rawArgs);
@@ -368,7 +383,7 @@ export class AgentToolsService {
           return { action: { type: name === "delete_item" ? "item.delete" : "item.restore", payload: { kind: a.kind, query: a.name, amount: a.amount ?? null, period: a.when ?? null, all: a.all ?? false } } };
         }
         case "update_item": {
-          const a = matchArgs.extend({ changes: itemChangesSchema }).parse(rawArgs);
+          const a = matchShape.extend({ changes: itemChangesSchema }).transform(tidyMatch).parse(rawArgs);
           return { action: { type: "item.update", payload: { kind: a.kind, query: a.name, amount: a.amount ?? null, period: a.when ?? null, all: false, changes: a.changes } } };
         }
         case "confirm_expense": {
@@ -419,7 +434,7 @@ export class AgentToolsService {
         )
       ).rows,
     );
-    return this.pack(rows.map((r) => ({ title: r.title, content: clip(r.content), tags: r.tags, created: this.local(ctx, r.created_at) })), a.limit);
+    return this.pack(rows.map((r) => ({ name: r.title ?? clip(r.content, 40), title: r.title, content: clip(r.content), tags: r.tags, created: this.local(ctx, r.created_at) })), a.limit);
   }
 
   private async listTasks(ctx: ToolContext, raw: unknown): Promise<ReadResult> {
@@ -469,33 +484,43 @@ export class AgentToolsService {
     const near = plainAmount(a.near_amount);
     const min = plainAmount(a.min_amount) ?? (near === null ? null : near * (1 - NEAR_SHARE));
     const max = plainAmount(a.max_amount) ?? (near === null ? null : near * (1 + NEAR_SHARE));
-    const find = (dates: { from: string; to: string } | null, limit: number) =>
+    const shop = a.merchant ? await withUserScope(this.pool, ctx.userId, (c) => merchantNames(c, ctx.userId, a.type, a.merchant!)) : null;
+    const find = (dates: { from: string; to: string } | null, limit: number, status: string = a.status) =>
       withUserScope(this.pool, ctx.userId, async (c) =>
         (
-          await c.query<{ type: string; counterparty: string | null; amount_minor: string; currency: string; occurred_on: string; category: string | null; status: string }>(
-            `SELECT t.type, t.counterparty, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS occurred_on, k.name AS category, t.status
+          await c.query<{ type: string; counterparty: string | null; amount_minor: string; currency: string; occurred_on: string; category: string | null; status: string; items: Array<{ name: string; quantity: number; total: number }> | null }>(
+            `SELECT (SELECT json_agg(json_build_object('name', i.description, 'quantity', i.quantity, 'total', i.total_minor))
+                       FROM (SELECT * FROM transaction_items ti WHERE ti.transaction_id = t.id ORDER BY ti.total_minor DESC LIMIT ${MAX_LINE_ITEMS}) i) AS items,
+                    t.type, t.counterparty, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS occurred_on, k.name AS category, t.status
                FROM transactions t JOIN currencies cur ON cur.code = t.currency LEFT JOIN categories k ON k.id = t.category_id
               WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.status <> 'void' AND t.type <> 'refund'
                 AND ($2 = 'all' OR t.type = $2) AND ($3 = 'all' OR t.status = $3)
                 AND ($4::date IS NULL OR t.occurred_on >= $4::date) AND ($5::date IS NULL OR t.occurred_on <= $5::date)
-                AND ($6::text IS NULL OR t.counterparty ILIKE '%' || $6 || '%')
+                AND ($6::text[] IS NULL OR t.counterparty = ANY($6))
                 AND ($7::text IS NULL OR k.name ILIKE $7)
                 AND ($9::numeric IS NULL OR t.amount_minor / power(10::numeric, cur.exponent) >= $9::numeric)
                 AND ($10::numeric IS NULL OR t.amount_minor / power(10::numeric, cur.exponent) <= $10::numeric)
               ORDER BY ${a.order === "largest" ? "t.amount_minor DESC, t.occurred_on DESC" : "t.occurred_on DESC, t.created_at DESC"} LIMIT $8`,
-            [ctx.userId, a.type, a.status, dates?.from ?? null, dates?.to ?? null, a.merchant ?? null, a.category ?? null, limit, min, max],
+            [ctx.userId, a.type, status, dates?.from ?? null, dates?.to ?? null, shop?.names ?? null, a.category ?? null, limit, min, max],
           )
-        ).rows.map((r) => ({ type: r.type, merchant: r.counterparty ? clip(r.counterparty, 80) : null, amount: formatMoney(Number(r.amount_minor), r.currency), date: `${r.occurred_on} (${weekdayOf(r.occurred_on)})`, category: r.category, status: r.status })),
+        ).rows.map((r) => ({ type: r.type, merchant: r.counterparty ? clip(r.counterparty, 80) : null, amount: formatMoney(Number(r.amount_minor), r.currency), date: `${r.occurred_on} (${weekdayOf(r.occurred_on)})`, category: r.category, status: r.status,
+          // Line items of a whole month would drown the answer; they are for a named shop or a short list.
+          ...(r.items && (shop || a.limit <= 5) ? { items: r.items.map((i) => ({ name: clip(i.name, 60), quantity: i.quantity, total: formatMoney(i.total, r.currency) })) } : {}) })),
       );
     const rows = await find(range, a.limit);
+    // A receipt still waiting for the user's "yes" exists; saying nothing was spent there would be wrong.
+    const waiting = a.status === "posted" ? await find(range, 3, "pending_review") : [];
     // People misremember the day. Nothing on the dates asked for, but a match on others, is worth mentioning.
-    const others = rows.length === 0 && range && (min !== null || max !== null || a.merchant) ? await find(null, 3) : [];
+    const others = rows.length === 0 && waiting.length === 0 && range && (min !== null || max !== null || a.merchant) ? await find(null, 3, "all") : [];
     return {
+      ...(waiting.length && shop ? { notice: `${AWAITING_REVIEW}\n${waiting.map((w) => `${w.merchant ?? "No name"} · ${w.amount} · ${w.date}`).join("\n")}` } : {}),
       content: JSON.stringify({
         ...(range ? { dates_searched: range.from === range.to ? `${range.from} (${weekdayOf(range.from)})` : `${range.from} to ${range.to}` } : {}),
+        ...(shop && !shop.sure ? { note: shop.names.length ? `No saved name is exactly "${a.merchant}". These are the closest names; tell the user which name you used.` : `No saved name is like "${a.merchant}", on any date.`, closest_names: shop.names.slice(0, 5).map((n) => clip(n, 80)) } : {}),
         count: rows.length,
         may_have_more: rows.length === a.limit,
         items: rows,
+        ...(waiting.length ? { awaiting_review_not_counted: waiting } : {}),
         ...(others.length ? { none_on_those_dates_but_found_on_others: others } : {}),
       }),
     };

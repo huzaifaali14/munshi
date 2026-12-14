@@ -3,12 +3,12 @@ import { analyticsParamsSchema, CURRENCY_EXPONENTS, convertParamsSchema, formatM
 import type { Pool, PoolClient } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
+import { closestNames } from "../../common/closest-name";
 import { previousRange, resolvePeriod, type DateRange } from "../../common/period";
 import { todayInTimeZone } from "../../common/time";
 import { convertMinor, crossRate, FxService, type RateTable } from "./fx.service";
 import { ReportsService } from "./reports.service";
 
-const escapeLike = (v: string) => `%${v.replace(/[%_\\]/g, "\\$&")}%`;
 const clip = (v: string, n: number) => (v.length > n ? `${v.slice(0, n - 1)}…` : v);
 
 interface Filter {
@@ -17,6 +17,20 @@ interface Filter {
   range: DateRange;
   category?: string;
   merchant?: string;
+  /** The saved names `merchant` stands for; every one of them is counted. */
+  names?: string[];
+}
+
+/** Heads the records left out of the figures because the user hasn't confirmed them. */
+export const AWAITING_REVIEW = "Not counted, waiting for you to confirm:";
+
+/** Saved shop or payer names that fit the user's words. `sure` is false when the spelling had to be guessed. */
+export async function merchantNames(c: PoolClient, userId: string, type: "expense" | "income" | "all", wanted: string): Promise<{ names: string[]; sure: boolean }> {
+  const rows = await c.query<{ name: string }>(
+    "SELECT DISTINCT counterparty AS name FROM transactions WHERE user_id = $1 AND ($2 = 'all' OR type = $2) AND deleted_at IS NULL AND status <> 'void' AND counterparty IS NOT NULL",
+    [userId, type],
+  );
+  return closestNames(wanted, rows.rows.map((r) => r.name));
 }
 
 /**
@@ -45,6 +59,21 @@ export class AnalyticsService {
     const filter: Filter = { userId, type: p.type, range, category: p.category, merchant: p.merchant };
 
     return withUserScope(this.pool, userId, async (c) => {
+      if (!p.merchant || !["top_transactions", "top_merchants", "top_items", "stats"].includes(operation)) return this.compute(c, operation, p, filter);
+      const match = await merchantNames(c, userId, p.type, p.merchant);
+      if (match.names.length === 0) return `Nothing is saved under a name like "${clip(p.merchant, 60)}", on any date.`;
+      filter.names = match.names;
+      const shown = match.names.slice(0, 5).map((n) => `"${clip(n, 60)}"`).join(", ");
+      const parts = [await this.compute(c, operation, p, filter)];
+      if (!match.sure) parts.unshift(`No saved name is exactly "${clip(p.merchant, 60)}". Closest: ${shown}.`);
+      const elsewhere = await this.leftOut(c, filter);
+      if (elsewhere) parts.push(elsewhere);
+      return parts.join("\n");
+    });
+  }
+
+  private async compute(c: PoolClient, operation: string, p: AnalyticsParams, filter: Filter): Promise<string> {
+      const { userId, range } = filter;
       switch (operation) {
         case "top_transactions":
           return this.topTransactions(c, filter, p.limit);
@@ -63,7 +92,25 @@ export class AnalyticsService {
         default:
           return "I can't answer that yet.";
       }
-    });
+  }
+
+  /** Records of the same shop the figures don't include: ones awaiting review, and ones on other dates if these dates have none. */
+  private async leftOut(c: PoolClient, f: Filter): Promise<string | null> {
+    const rows = (
+      await c.query<{ counterparty: string; amount_minor: string; currency: string; day: string; status: string; inside: boolean }>(
+        `SELECT t.counterparty, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS day, t.status, (t.occurred_on BETWEEN $3 AND $4) AS inside
+           FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+          WHERE t.user_id = $1 AND t.type = $2 AND t.deleted_at IS NULL AND t.status IN ('posted', 'pending_review') AND t.counterparty = ANY($5::text[])
+            AND ($6::text IS NULL OR lower(c.name) = lower($6))
+          ORDER BY t.occurred_on DESC, t.created_at DESC LIMIT 50`,
+        [f.userId, f.type, f.range.from, f.range.to, f.names ?? [], f.category ?? null],
+      )
+    ).rows;
+    const line = (r: (typeof rows)[number]) => `${clip(r.counterparty, 40)} · ${formatMoney(Number(r.amount_minor), r.currency)} · ${r.day}`;
+    const pending = rows.filter((r) => r.inside && r.status === "pending_review");
+    const others = rows.some((r) => r.inside) ? [] : rows.filter((r) => r.status === "posted").slice(0, 3);
+    const out = [...(others.length ? ["Nothing on these dates, but found on other dates:", ...others.map(line)] : []), ...(pending.length ? [AWAITING_REVIEW, ...pending.slice(0, 3).map(line)] : [])];
+    return out.length ? out.join("\n") : null;
   }
 
   private rangeFor(p: AnalyticsParams, today: string): DateRange | null {
@@ -82,8 +129,8 @@ export class AnalyticsService {
       sql: `t.user_id = $${n} AND t.deleted_at IS NULL AND t.status = 'posted' AND t.type = $${n + 1}
             AND t.occurred_on BETWEEN $${n + 2} AND $${n + 3}
             AND ($${n + 4}::text IS NULL OR lower(c.name) = lower($${n + 4}))
-            AND ($${n + 5}::text IS NULL OR t.counterparty ILIKE $${n + 5})`,
-      params: [f.userId, f.type, f.range.from, f.range.to, f.category ?? null, f.merchant ? escapeLike(f.merchant) : null],
+            AND ($${n + 5}::text[] IS NULL OR t.counterparty = ANY($${n + 5}))`,
+      params: [f.userId, f.type, f.range.from, f.range.to, f.category ?? null, f.names ?? null],
     };
   }
 

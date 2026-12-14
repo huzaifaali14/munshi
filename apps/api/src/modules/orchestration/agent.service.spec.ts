@@ -55,6 +55,23 @@ describe("AgentService", () => {
     assert.equal(chat.seen[1]!.at(-1)!.role, "tool");
   });
 
+  it("makes the model look up what is recorded before stating it", async () => {
+    const { agent, reads } = agentWith(
+      [{ content: "You didn't spend anything at KFC yesterday." }, { toolCalls: [call("c1", "list_transactions", { merchant: "kfc" })] }, { content: "You didn't spend anything at KFC yesterday." }],
+      () => ({ content: JSON.stringify({ count: 0, items: [] }), notice: "Not counted, waiting for you to confirm:\nKFC · PKR 1,800.00" }),
+    );
+    const r = await agent.run(input("how much at kfc yesterday"));
+    assert.deepEqual(reads, ["list_transactions"]);
+    assert.match(r.answer!, /waiting for you to confirm:\nKFC/); // the model left it out, so code adds it
+  });
+
+  it("corrects a claimed change that no tool made", async () => {
+    const { agent } = agentWith([{ content: "Updated note “gym”: text “tue”." }, { content: "Updated note “gym”: text “tue”." }]);
+    const r = await agent.run(input("change my gym note to tue"));
+    assert.equal(r.actions.length, 0);
+    assert.match(r.answer!, /didn't change anything/);
+  });
+
   it("collects write proposals without saving anything", async () => {
     const { agent } = agentWith([
       { toolCalls: [call("c1", "create_expense", { merchant: "Cafe", amount: "45,256" }), call("c2", "create_note", { content: "x" })] },

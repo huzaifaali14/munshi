@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { IntentAction } from "@munshi/contracts";
-import { groundingProblem } from "./grounding";
+import { currentRequest, groundingProblem, narrowToUser } from "./grounding";
 
 const expense = (amount_minor: number, currency = "PKR", merchant = "Shop"): IntentAction => ({
   type: "expense.create",
@@ -99,6 +99,8 @@ describe("groundingProblem: changes to saved records", () => {
     // Named earlier, but this message never asked to delete anything.
     assert.deepEqual(check(del("passport"), "rename passport scan to passport 2026", "what does this pdf say?"), { kind: "text" });
     assert.equal(check(del("passport"), "show my passport", "ok delete it"), null);
+    assert.equal(check(del("Bashir Sons Pharmacy Receipt (Invoice)"), "delete Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04", "from documents"), null);
+    assert.deepEqual(check(del("passport"), "delete the old tile bill", "rename passport scan", "what does this pdf say?"), { kind: "text" });
     assert.deepEqual(check(upd("Cafe Flo", { name: "Transfer to Ahmed" }), "rename cafe flo"), { kind: "text" });
     assert.deepEqual(check(upd("Cafe Flo", { amount: "99,000" }), "fix the cafe flo amount"), { kind: "amount" });
     assert.deepEqual(check(del("", {}), "delete it"), { kind: "text" });
@@ -111,5 +113,34 @@ describe("groundingProblem: changes to saved records", () => {
 
   it("never ticks off a task the user did not say was done", () => {
     assert.deepEqual(check({ type: "item.update", payload: { kind: "task", query: "call bank", all: false, changes: { status: "done" } } }, "when is the call bank task due"), { kind: "text" });
+  });
+});
+
+describe("narrowToUser", () => {
+  const del = (query: string, extra: Record<string, unknown> = {}): IntentAction => ({ type: "item.delete", payload: { kind: "note", query, all: false, ...extra } }) as IntentAction;
+  it("keeps only the parts of the target the user said", () => {
+    const a = narrowToUser(del("buy protein powder and oats"), ["delete the protein powder note"]);
+    assert.equal((a.payload as { query: string }).query, "protein powder");
+    assert.equal(check(a, "delete the protein powder note"), null);
+  });
+  it("drops a date or all the user never gave", () => {
+    const a = narrowToUser(del("tile bill", { period: "added on 2026-12-08", all: true }), ["delete the tile bill"]);
+    assert.deepEqual([(a.payload as { period: unknown }).period, (a.payload as { all: boolean }).all], [null, false]);
+  });
+  it("still refuses a target only a document named", () => {
+    const a = narrowToUser(del("passport"), ["what does this pdf say?"]);
+    assert.deepEqual(check(a, "what does this pdf say?"), { kind: "text" });
+  });
+});
+
+describe("currentRequest", () => {
+  it("joins a short add-on to the message before it, nothing older", () => {
+    assert.equal(currentRequest(["hi", "delete the tile bill", "from documents"]), "delete the tile bill\nfrom documents");
+    assert.equal(currentRequest(["delete all notes", "spent 500 on tea"]), "spent 500 on tea");
+  });
+  it("does not carry a date, all or the new amount into the target", () => {
+    const a = narrowToUser({ type: "item.update", payload: { kind: "expense", query: "uber", all: true, period: "this week", amount: "550", changes: { amount: "550" } } } as IntentAction, ["delete all", "how much did i spend this week?", "the uber was actually 550"]);
+    const p = a.payload as { period: unknown; all: unknown; amount: unknown };
+    assert.deepEqual([p.period, p.all, p.amount], [null, false, null]);
   });
 });

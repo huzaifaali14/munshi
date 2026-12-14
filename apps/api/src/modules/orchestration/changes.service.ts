@@ -3,6 +3,7 @@ import { CURRENCY_EXPONENTS, formatMoney, parseAmountWithSuffix, type IntentActi
 import type { Pool } from "@munshi/db";
 import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
+import { closestNames } from "../../common/closest-name";
 import { dayFromWords } from "../../common/day-words";
 import { parsePeriodPhrase, resolvePeriod } from "../../common/period";
 import { currencyOf } from "../ai/rule-router";
@@ -47,6 +48,8 @@ export interface ChangeContext {
 /** Most records one "all ..." request may change. */
 export const MAX_BULK = 50;
 const LIST_SHOWN = 8;
+/** Newest records whose names are compared when no name has the user's words. */
+const NAMES_COMPARED = 1000;
 
 const FILLER = new Set(
   "my the a an all every each any of for from at on in to with that this these those it called named titled entry entries item items record records expense expenses income incomes payment payments note notes task tasks todo todos to-do reminder reminders document documents doc docs file files photo photos pdf one ones".split(" "),
@@ -60,9 +63,35 @@ const NOUN: Record<ItemKind, [string, string]> = {
   document: ["document", "documents"],
 };
 
-/** The words that must all appear in the record's name. */
+/**
+ * Splits off what our own lists add after a name, so a line copied from "show my documents" still finds the record:
+ * "Tile Bill (Invoice) - Added on 2026-12-03" -> name "Tile Bill", type "invoice", added 2026-12-03.
+ */
+export function splitListLine(query: string): { name: string; type: string | null; day: string | null } {
+  let day: string | null = null;
+  let type: string | null = null;
+  const name = query
+    .normalize("NFKC")
+    .replace(/[-–—,·|]*\s*\b(added|saved|created|uploaded|expires?|expiring|due)\b(?:\s+on)?\s+(\d{4}-\d{2}-\d{2})\b/gi, (_m, what: string, d: string) => {
+      if (/^(added|saved|created|uploaded)$/i.test(what)) day ??= d;
+      return " ";
+    })
+    .replace(/\b(\d{4}-\d{2}-\d{2})\b/g, (_m, d: string) => ((day ??= d), " "))
+    .replace(/\(([^)]{1,30})\)/g, (_m, t: string) => ((type ??= t.trim().toLowerCase()), " "))
+    .replace(/^\s*\d{1,2}[.)]\s+/, "")
+    .replace(/[\s\-–—,·|:]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { name, type, day };
+}
+
+/** The words looked for in the record's name. Plurals match singulars ("receipts" finds "Receipt"). */
 export function nameWords(query: string): string[] {
-  return (query.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'.&-]*/gu) ?? []).filter((w) => !FILLER.has(w)).map((w) => w.replace(/[%_\\]/g, ""));
+  return (query.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'.&-]*/gu) ?? [])
+    .filter((w) => !FILLER.has(w))
+    .map((w) => w.replace(/[%_\\]/g, "").replace(/[.'&-]+$/, ""))
+    .map((w) => (w.length > 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w))
+    .filter(Boolean);
 }
 
 const clip = (text: string, max: number) => {
@@ -97,16 +126,20 @@ export class ChangeService {
   async execute(ctx: ChangeContext, action: ChangeAction): Promise<ChangeOutcome> {
     const m = action.payload;
     const state = action.type === "item.restore" ? "deleted" : action.type === "expense.confirm" ? "review" : "live";
-    const found = m.ids ? await this.byIds(ctx, m.kind, m.ids, state) : await this.find(ctx, m, state);
+    const { found, near } = m.ids ? { found: await this.byIds(ctx, m.kind, m.ids, state), near: false } : await this.find(ctx, m, state);
     const [one, many] = NOUN[m.kind];
 
     if (found.length === 0) return { kind: "none", text: this.nothingFound(m, state) };
+    if (near && found.length === 1) {
+      // Not what they wrote exactly, so it is offered, never changed on a guess.
+      return { kind: "pick", found, text: `I couldn't find exactly that. Did you mean this one?\n1. ${found[0]!.label}\nReply "yes", or "cancel".` };
+    }
     if (!m.ids && found.length > 1) {
       if (found.length > MAX_BULK) return { kind: "none", text: `That matches more than ${MAX_BULK} ${many}. Please narrow it down, for example by month or name.` };
       const list = found.slice(0, LIST_SHOWN).map((f, i) => `${i + 1}. ${f.label}`).join("\n");
       const more = found.length > LIST_SHOWN ? `\n…and ${found.length - LIST_SHOWN} more.` : "";
       if (m.all) {
-        return { kind: "confirm", found, text: `${this.verbOf(action)} these ${found.length} ${many}?\n${list}${more}\nReply "yes" to go ahead, or "cancel".` };
+        return { kind: "confirm", found, text: this.confirmText(this.verbOf(action), m.kind, found) };
       }
       return { kind: "pick", found, text: `I found ${found.length} ${many}:\n${list}${more}\nWhich one? Reply with its number${found.length > 1 ? `, or "all"` : ""}.` };
     }
@@ -165,7 +198,7 @@ export class ChangeService {
         }
       }
     }
-    return { delete: `Brought back ${what}.`, restore: `Deleted ${what} again.`, update: "Changed it back.", confirm: `Back to waiting for review: ${what}.` }[undo.op];
+    return { delete: n === 1 ? "Brought it back." : `Brought back ${what}.`, restore: `Deleted ${what} again.`, update: "Changed it back.", confirm: `Back to waiting for review: ${what}.` }[undo.op];
   }
 
   // ---------- finding ----------
@@ -175,30 +208,101 @@ export class ChangeService {
     const named = m.query ? ` matching “${clip(m.query, 40)}”` : "";
     if (state === "review") return m.query ? `I couldn't find an expense waiting for review${named}.` : "Nothing is waiting for your review.";
     if (state === "deleted") return `I couldn't find a deleted ${one}${named} from the last ${TRASH_DAYS} days.`;
-    return `I couldn't find ${m.all ? `any ${many}` : `a ${one}`}${named}. Ask “show my ${many}” to see them.`;
+    return `I couldn't find ${m.all ? `any ${many}` : `${/^[aeiou]/.test(one) ? "an" : "a"} ${one}`}${named}. Ask “show my ${many}” to see them.`;
   }
 
-  /** The user's records matching their words, best first. Name words must all appear; exact names rank first. */
-  async find(ctx: ChangeContext, m: ItemMatch, state: "live" | "deleted" | "review"): Promise<Found[]> {
-    const words = nameWords(m.query);
-    if (words.length === 0 && !m.all && !(state === "review" && !m.query) && !m.amount && !m.period) {
+  /**
+   * The user's records matching their words, best first. Every name word must appear, with the date and amount if given.
+   * When nothing fits, records that fit most of it come back as `near`: to be offered, not acted on.
+   * A record named exactly as the user said wins over ones that only contain the words.
+   */
+  async find(ctx: ChangeContext, m: ItemMatch, state: "live" | "deleted" | "review"): Promise<{ found: Found[]; near: boolean }> {
+    const line = splitListLine(m.query);
+    const words = nameWords(line.name);
+    if (words.length === 0 && !m.all && !(state === "review" && !m.query) && !m.amount && !m.period && !line.day) {
       throw new ChangeRefused(`tell me which ${NOUN[m.kind][0]} you mean, by its name`);
     }
     const range = m.period ? this.range(m.period, ctx.today) : null;
-    const params: unknown[] = [ctx.userId, words, m.query.trim().toLowerCase(), MAX_BULK + 1];
+    const exactName = line.name.toLowerCase();
+    let rows = await this.search(ctx, m, state, { words, exactName, range, addedOn: line.day, need: words.length });
+    let near = rows.length === 0 && words.length > 0 && !m.all;
+    const anyTime = { words, exactName, range: null, addedOn: null };
+    if (near) rows = await this.search(ctx, { ...m, amount: null }, state, { ...anyTime, need: words.length });
+    if (near && rows.length === 0) {
+      // "&" for "and", "Al Fatah" for "Al-Fatah", or a small misspelling: compare with the saved names themselves.
+      const saved = await this.search(ctx, { ...m, query: "", amount: null }, state, { words: [], exactName: "", range: null, addedOn: null, need: 0, limit: NAMES_COMPARED });
+      const close = closestNames(line.name, saved.map((r) => r.name));
+      rows = saved.filter((r) => close.names.includes(r.name)).slice(0, MAX_BULK + 1);
+      // The same name written differently is not a guess, unless a date or amount the user gave didn't fit.
+      if (close.sure && !range && !m.amount && !line.day) near = false;
+    }
+    // One extra or misspelt word shouldn't lose the record.
+    if (near && rows.length === 0 && words.length >= 2) rows = await this.search(ctx, { ...m, amount: null }, state, { ...anyTime, need: Math.ceil(words.length * 0.6) });
+    const exact = !m.all && exactName ? rows.filter((r) => r.exact.trim().toLowerCase() === exactName) : [];
+    return { found: (exact.length === 1 ? exact : rows).map((r) => this.found(m.kind, r)), near };
+  }
+
+  /** The kind of saved record this name belongs to, or null when none, or more than one kind, clearly has it. */
+  async kindNamed(ctx: ChangeContext, query: string, only: ItemKind | null): Promise<ItemKind | null> {
+    const words = nameWords(splitListLine(query).name);
+    const hits: ItemKind[] = [];
+    for (const kind of only ? [only] : (Object.keys(NOUN) as ItemKind[])) {
+      const { found, near } = await this.find(ctx, { kind, query, all: false }, "live");
+      // Without a kind from the user, a note that merely mentions the words somewhere in its text is not what they named.
+      const named = only ? found : found.filter((f) => words.every((w) => f.label.toLowerCase().includes(w)));
+      // When they said the kind, a near match is worth offering too ("did you mean").
+      if (named.length && (only || !near)) hits.push(kind);
+    }
+    return hits.length === 1 ? hits[0]! : null;
+  }
+
+  /** One question for several deletes the model proposed separately, so "delete all ..." is always confirmed first. */
+  async askDelete(ctx: ChangeContext, kind: ItemKind, matches: ItemMatch[]): Promise<{ text: string; found: Found[] } | null> {
+    const seen = new Map<string, Found>();
+    for (const m of matches) for (const f of (await this.find(ctx, m, "live")).found) seen.set(f.id, f);
+    const found = [...seen.values()];
+    if (found.length < 2 || found.length > MAX_BULK) return null;
+    return { found, text: this.confirmText("Delete", kind, found) };
+  }
+
+  private confirmText(verb: string, kind: ItemKind, found: Found[]): string {
+    const more = found.length > LIST_SHOWN ? `\n…and ${found.length - LIST_SHOWN} more.` : "";
+    return `${verb} these ${found.length} ${NOUN[kind][1]}?\n${found.slice(0, LIST_SHOWN).map((f, i) => `${i + 1}. ${f.label}`).join("\n")}${more}\nReply "yes" to go ahead, or "cancel".`;
+  }
+
+  /** Records the user already picked or confirmed, re-checked against their current state. */
+  private async byIds(ctx: ChangeContext, kind: ItemKind, ids: string[], state: "live" | "deleted" | "review"): Promise<Found[]> {
+    const rows = await this.search(ctx, { kind, query: "", all: true }, state, { words: [], exactName: "", range: null, addedOn: null, need: 0, ids });
+    return rows.map((r) => this.found(kind, r));
+  }
+
+  /** Records having at least `need` of the words, most matching words first. */
+  private async search(
+    ctx: ChangeContext,
+    m: ItemMatch,
+    state: "live" | "deleted" | "review",
+    o: { words: string[]; exactName: string; range: { from: string; to: string } | null; addedOn: string | null; need: number; ids?: string[]; limit?: number },
+  ): Promise<Row[]> {
+    const params: unknown[] = [ctx.userId, o.words, o.exactName, o.limit ?? MAX_BULK + 1];
     const add = (v: unknown) => `$${params.push(v)}`;
-    const nameMatch = (name: string) => `NOT EXISTS (SELECT 1 FROM unnest($2::text[]) w WHERE ${name} NOT ILIKE '%' || w || '%')`;
+    const hits = (name: string) => `(SELECT count(*) FROM unnest($2::text[]) w WHERE ${name} ILIKE '%' || w || '%')`;
+    const all = o.need >= o.words.length;
+    const nameMatch = (name: string) => (all ? `NOT EXISTS (SELECT 1 FROM unnest($2::text[]) w WHERE ${name} NOT ILIKE '%' || w || '%')` : `${hits(name)} >= ${add(o.need)}`);
+    const rank = (name: string) => (all ? "" : `${hits(name)} DESC, `);
+    const ids = (col: string) => (o.ids ? ` AND ${col} = ANY(${add(o.ids)}::uuid[])` : "");
     const deleted = IN_TRASH;
     let tz: string | undefined;
     const local = (col: string) => `(${col} AT TIME ZONE ${(tz ??= add(ctx.timezone))})::date`;
     // Lazy, so a placeholder is only added when the query uses it.
+    const range = o.range;
     const within = (col: () => string) => (range ? ` AND ${col()} BETWEEN ${add(range.from)}::date AND ${add(range.to)}::date` : "");
+    const on = (col: () => string) => (o.addedOn ? ` AND ${col()} = ${add(o.addedOn)}::date` : "");
     let sql: string;
 
     switch (m.kind) {
       case "expense":
       case "income": {
-        const name = "coalesce(t.counterparty, '')";
+        const name = "(coalesce(t.counterparty, '') || ' ' || coalesce(c.name, ''))";
         const status = state === "review" ? "t.deleted_at IS NULL AND t.status = 'pending_review'" : state === "deleted" ? deleted.replace(/deleted_at/g, "t.deleted_at") : "t.deleted_at IS NULL";
         let amount = "";
         if (m.amount) {
@@ -206,48 +310,39 @@ export class ChangeService {
           if (!parsed || parsed.ambiguous) throw new ChangeRefused(`I couldn't read the amount "${clip(m.amount, 20)}"`);
           amount = ` AND t.amount_minor::numeric / power(10, coalesce(cur.exponent, 2)) = ${add(parsed.minor / 100)}`;
         }
-        sql = `SELECT t.id, ${name} AS name, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS day, ${name} AS exact
-                 FROM transactions t LEFT JOIN currencies cur ON cur.code = t.currency
-                WHERE t.user_id = $1 AND t.type = ${add(m.kind)} AND ${status} AND ${nameMatch(name)}${amount}${within(() => "t.occurred_on")}
-                ORDER BY (lower(${name}) = $3) DESC, t.occurred_on DESC, t.created_at DESC LIMIT $4`;
+        sql = `SELECT t.id, coalesce(t.counterparty, '') AS name, t.amount_minor, t.currency, to_char(t.occurred_on, 'YYYY-MM-DD') AS day, coalesce(t.counterparty, '') AS exact
+                 FROM transactions t LEFT JOIN currencies cur ON cur.code = t.currency LEFT JOIN categories c ON c.id = t.category_id
+                WHERE t.user_id = $1 AND t.type = ${add(m.kind)} AND ${status} AND ${nameMatch(name)}${amount}${within(() => "t.occurred_on")}${on(() => "t.occurred_on")}${ids("t.id")}
+                ORDER BY ${rank(name)}(lower(coalesce(t.counterparty, '')) = $3) DESC, t.occurred_on DESC, t.created_at DESC LIMIT $4`;
         break;
       }
       case "note": {
-        const name = "(coalesce(title, '') || ' ' || content)";
+        const name = "(coalesce(title, '') || ' ' || content || ' ' || array_to_string(tags, ' '))";
         sql = `SELECT id, coalesce(title, left(content, 60)) AS name, coalesce(title, '') AS exact, to_char(${local("created_at")}, 'YYYY-MM-DD') AS day FROM notes
-                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch(name)}${within(() => local("created_at"))}
-                ORDER BY (lower(coalesce(title, '')) = $3) DESC, created_at DESC LIMIT $4`;
+                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch(name)}${within(() => local("created_at"))}${on(() => local("created_at"))}${ids("id")}
+                ORDER BY ${rank(name)}(lower(coalesce(title, '')) = $3) DESC, created_at DESC LIMIT $4`;
         break;
       }
       case "task":
         sql = `SELECT id, title AS name, title AS exact, status, to_char(${local("created_at")}, 'YYYY-MM-DD') AS day FROM tasks
-                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch("title")}${within(() => local("created_at"))}
-                ORDER BY (lower(title) = $3) DESC, (status = 'open') DESC, created_at DESC LIMIT $4`;
+                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch("title")}${within(() => local("created_at"))}${on(() => local("created_at"))}${ids("id")}
+                ORDER BY ${rank("title")}(lower(title) = $3) DESC, (status = 'open') DESC, created_at DESC LIMIT $4`;
         break;
       case "reminder":
         sql = `SELECT id, title AS name, title AS exact, to_char(${local("coalesce(next_fire_at, scheduled_at)")}, 'YYYY-MM-DD') AS day FROM reminders
-                WHERE user_id = $1 AND ${state === "deleted" ? "status = 'cancelled' AND scheduled_at > now()" : "status <> 'cancelled'"} AND ${nameMatch("title")}${within(() => local("coalesce(next_fire_at, scheduled_at)"))}
-                ORDER BY (lower(title) = $3) DESC, (status = 'active') DESC, coalesce(next_fire_at, scheduled_at) LIMIT $4`;
+                WHERE user_id = $1 AND ${state === "deleted" ? "status = 'cancelled' AND scheduled_at > now()" : "status <> 'cancelled'"} AND ${nameMatch("title")}${within(() => local("coalesce(next_fire_at, scheduled_at)"))}${ids("id")}
+                ORDER BY ${rank("title")}(lower(title) = $3) DESC, (status = 'active') DESC, coalesce(next_fire_at, scheduled_at) LIMIT $4`;
         break;
       case "document": {
-        const name = "(coalesce(title, '') || ' ' || coalesce(filename, ''))";
+        // The type is searched too: our lists show it next to the name ("Tile Bill (Invoice)").
+        const name = "(coalesce(title, '') || ' ' || coalesce(filename, '') || ' ' || coalesce(document_type, ''))";
         sql = `SELECT id, coalesce(title, filename, 'Untitled') AS name, coalesce(title, filename, '') AS exact, to_char(${local("created_at")}, 'YYYY-MM-DD') AS day FROM documents
-                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch(name)}${within(() => local("created_at"))}
-                ORDER BY (lower(coalesce(title, filename, '')) = $3) DESC, created_at DESC LIMIT $4`;
+                WHERE user_id = $1 AND ${state === "deleted" ? deleted : "deleted_at IS NULL"} AND ${nameMatch(name)}${within(() => local("created_at"))}${on(() => local("created_at"))}${ids("id")}
+                ORDER BY ${rank(name)}(lower(coalesce(title, filename, '')) = $3) DESC, created_at DESC LIMIT $4`;
         break;
       }
     }
-    const rows = await withUserScope(this.pool, ctx.userId, async (c) => (await c.query<Row>(sql, params)).rows);
-    // A record named exactly as the user said wins over others that merely contain the words.
-    const exact = !m.all && m.query.trim() ? rows.filter((r) => r.exact.trim().toLowerCase() === m.query.trim().toLowerCase()) : [];
-    return (exact.length === 1 ? exact : rows).map((r) => this.found(m.kind, r));
-  }
-
-  /** Records the user already picked or confirmed, re-checked against their current state. */
-  private async byIds(ctx: ChangeContext, kind: ItemKind, ids: string[], state: "live" | "deleted" | "review"): Promise<Found[]> {
-    const all = await this.find(ctx, { kind, query: "", all: true }, state).catch(() => []);
-    const wanted = new Set(ids);
-    return all.filter((f) => wanted.has(f.id));
+    return withUserScope(this.pool, ctx.userId, async (c) => (await c.query<Row>(sql, params)).rows);
   }
 
   private found(kind: ItemKind, r: Row): Found {
@@ -258,7 +353,9 @@ export class ChangeService {
     return { kind, id: r.id, label: `${name} · added ${prettyDay(r.day)}` };
   }
 
-  private range(words: string, today: string): { from: string; to: string } {
+  private range(said: string, today: string): { from: string; to: string } {
+    // "added on 2026-12-08", "from last week": the lead words say nothing about which days.
+    const words = said.replace(/^\s*(?:(?:added|saved|created|uploaded|dated|made|spent|paid)\s+)?(?:on|from|in|during|of)?\s*/i, "").trim() || said;
     const period = parsePeriodPhrase(words);
     if (period) return resolvePeriod(period, today);
     const day = dayFromWords(words, today, "past");
@@ -315,7 +412,7 @@ export class ChangeService {
         patch.category = name;
         said.push(`category ${name}`);
       }
-      if (ch.content) refuse("text");
+      if (ch.content || ch.append) refuse("text");
       if (ch.status) refuse("status");
       const c = current as { merchant?: string | null; source?: string; amount_minor: number; currency: string; transaction_date?: string; received_on?: string; category: { name: string } | null };
       const before = Object.fromEntries(
@@ -330,7 +427,12 @@ export class ChangeService {
     if (f.kind === "note") {
       const n = await this.notes.get(ctx.userId, f.id);
       if (ch.name) (patch.title = ch.name), said.push(`title “${clip(ch.name, 40)}”`);
-      if (ch.content) (patch.content = ch.content), said.push("new text");
+      if (ch.content) (patch.content = ch.content), said.push(`text “${clip(ch.content, 60)}”`);
+      if (ch.append) {
+        const base = (patch.content as string | undefined) ?? n.content;
+        patch.content = `${base.replace(/\s+$/, "")}\n${ch.append}`.slice(0, 20_000);
+        said.push(`added “${clip(ch.append, 60)}”`);
+      }
       if (ch.when) refuse("date");
       if (ch.status) refuse("status");
       const before = Object.fromEntries(Object.keys(patch).map((k) => [k, (n as unknown as Record<string, unknown>)[k]]));
@@ -345,7 +447,7 @@ export class ChangeService {
         said.push(`due ${this.when(patch.due_at as string, ctx.timezone)}`);
       }
       if (ch.status) (patch.status = ch.status), said.push(ch.status === "done" ? "marked done" : "reopened");
-      if (ch.content) refuse("text");
+      if (ch.content || ch.append) refuse("text");
       const before = Object.fromEntries(Object.keys(patch).map((k) => [k, (t as unknown as Record<string, unknown>)[k]]));
       await this.apply(ctx.userId, f, patch);
       const only = Object.keys(patch).length === 1 && ch.status;
@@ -359,7 +461,7 @@ export class ChangeService {
         patch.scheduled_at = this.instant(ch.when, ctx.timezone);
         said.push(`time ${this.when(patch.scheduled_at as string, ctx.timezone)}`);
       }
-      if (ch.content) refuse("text");
+      if (ch.content || ch.append) refuse("text");
       if (ch.status) refuse("status");
       const before = Object.fromEntries(Object.keys(patch).map((k) => [k, (r as unknown as Record<string, unknown>)[k]]));
       await this.apply(ctx.userId, f, patch);
@@ -376,7 +478,7 @@ export class ChangeService {
       patch.expiry_date = day;
       said.push(day ? `expires ${prettyDay(day)}` : "no expiry date");
     }
-    if (ch.content) refuse("text");
+    if (ch.content || ch.append) refuse("text");
     if (ch.status) refuse("status");
     const before = Object.fromEntries(Object.keys(patch).map((k) => [k, (d as unknown as Record<string, unknown>)[k]]));
     await this.apply(ctx.userId, f, patch);

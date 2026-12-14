@@ -33,6 +33,9 @@ SCRIPT = {
     "move the dentist reminder to friday 6pm": [("update_item", {"kind": "reminder", "name": "dentist", "changes": {"when": "friday 6pm"}})],
     "set the passport expiry to 1 march 2030": [("update_item", {"kind": "document", "name": "passport", "changes": {"when": "1 march 2030"}})],
     "change cafe flo to 99000": [("update_item", {"kind": "expense", "name": "cafe flo", "changes": {"amount": "9,900"}})],
+    "add drink water to my diet note": [("update_item", {"kind": "note", "name": "diet", "changes": {"append": "drink water"}})],
+    "clear out today's expenses": [("delete_item", {"kind": "expense", "name": "shop one"}), ("delete_item", {"kind": "expense", "name": "shop two"})],
+    "how much at ahmad cash n cary": [("list_transactions", {"merchant": "ahmad cash n cary"})],
 }
 RECEIPT = {"merchant": "Imtiaz", "transaction_date": time.strftime("%Y-%m-%d"), "currency": "PKR", "subtotal": None, "tax": None, "discount": None, "total": "1,200", "payment_method": None, "category": None, "items": [],
            "confidence": {"merchant": 0.95, "transaction_date": 0.95, "currency": 0.95, "total": 0.4}, "warnings": []}
@@ -46,7 +49,8 @@ class OpenAI(BaseHTTPRequestHandler):
             content = json.dumps(RECEIPT if "receipt" in msgs[0]["content"] else {"document_type": None})
             msg = {"role": "assistant", "content": content}
         elif any(m["role"] == "tool" for m in msgs):
-            msg = {"role": "assistant", "content": None}
+            shown = [m for m in msgs if m["role"] == "tool"][-1]["content"]
+            msg = {"role": "assistant", "content": f"RESULT {shown}" if '"count"' in shown else None}
         else:
             user = [m for m in msgs if m["role"] == "user"][-1]["content"].lower()
             calls = SCRIPT.get(user, [])
@@ -94,7 +98,7 @@ check("three documents saved", docs() == "Fridge warranty,Passport scan,Fridge r
 r = send(A_WA, "delete my fridge warranty")
 check("deleting by name removes exactly that document", docs() == "Passport scan,Fridge receipt" and "Deleted “Fridge warranty" in r and "undo" in r, f"{docs()} {r}")
 r = send(A_WA, "undo")
-check("undo brings it back", docs() == "Fridge warranty,Passport scan,Fridge receipt" and "Brought back" in r, f"{docs()} {r}")
+check("undo brings it back", docs() == "Fridge warranty,Passport scan,Fridge receipt" and "Brought it back" in r, f"{docs()} {r}")
 
 r = send(A_WA, "delete the fridge one")
 check("two matches are listed and nothing is deleted", "1. Fridge receipt" in r and "2. Fridge warranty" in r and docs().count(",") == 2, f"{docs()} {r}")
@@ -158,5 +162,30 @@ check("undo puts it back to review", pending() == "pending_review", f"{pending()
 r = send(A_WA, "the total is 1300")
 total = psql(f"SELECT amount_minor||':'||status FROM transactions WHERE user_id='{A}' AND counterparty='Imtiaz' AND deleted_at IS NULL")
 check("stating the total fixes and confirms it", total == "130000:posted", f"{total} {r}")
+
+r = send(A_WA, f"delete Fridge receipt (Invoice) - Added on {time.strftime('%Y-%m-%d')}")
+check("a line copied from the document list deletes that document", "Deleted “Fridge receipt" in r and "Fridge receipt" not in docs(), f"{docs()} {r}")
+
+send(A_WA, "note: diet plan"); r = send(A_WA, "add drink water to my diet note")
+check("adding to a note keeps its text", psql(f"SELECT content FROM notes WHERE user_id='{A}'") == "diet plan\ndrink water", r)
+r = send(A_WA, "undo")
+check("undo removes only the added text", psql(f"SELECT content FROM notes WHERE user_id='{A}'") == "diet plan", r)
+
+send(A_WA, "spent 10 on shop one"); send(A_WA, "spent 20 on shop two"); before = live()
+r = send(A_WA, "clear out today's expenses")
+check("several deletes the user didn't name one by one wait for a yes", live() == before and "Delete these 2 expenses" in r, f"{live()} {r}")
+send(A_WA, "cancel")
+
+send(A_WA, "spent 900 on uber yesterday")
+check("the day in an expense is its date, not part of the name", psql(f"SELECT counterparty||':'||((now() AT TIME ZONE 'Asia/Karachi')::date - occurred_on) FROM transactions WHERE user_id='{A}' AND counterparty ILIKE 'uber%'") == "uber:1")
+
+ahmed = psql(f"INSERT INTO transactions(user_id,type,status,amount_minor,currency,occurred_on,counterparty,source) VALUES ('{A}','expense','posted',435000,'PKR',current_date,'AHMED CASH & CARRY (PVT) LTD.','whatsapp') RETURNING id").split()[0]
+psql(f"INSERT INTO transaction_items(user_id,transaction_id,description,total_minor) VALUES ('{A}','{ahmed}','Basmati rice',220000)")
+r = send(A_WA, "how much at ahmad cash n cary")
+check("a misspelt shop is found, with its items", "4,350.00" in r and "Basmati rice" in r, r)
+send(A_WA, "delete the ahmad cash and cary expense")
+check("a guessed name is offered, not deleted", psql(f"SELECT deleted_at IS NULL FROM transactions WHERE id='{ahmed}'") == "t")
+send(A_WA, "yes")
+check("yes deletes the offered one", psql(f"SELECT deleted_at IS NULL FROM transactions WHERE id='{ahmed}'") == "f")
 
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")

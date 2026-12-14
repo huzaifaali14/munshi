@@ -16,7 +16,11 @@ import { IngestionService } from "./ingestion.service";
 import { extractLinkCode } from "./link-code";
 import { LinkingService } from "./linking.service";
 import { MediaRejectedError, MediaService } from "./media.service";
-import { parseSaveCaption } from "./media-type";
+import { parseNoteCaption, parseSaveCaption } from "./media-type";
+import { AiDocumentService } from "../ai/ai.module";
+import { AiUsageService } from "../ai/ai-usage.service";
+import { localReader, readsWell } from "../ai/reader.client";
+import { todayInTimeZone } from "../../common/time";
 import { VoiceService } from "./voice.service";
 import { WhatsappClient } from "../messaging/whatsapp.client";
 
@@ -70,6 +74,8 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     private readonly voice: VoiceService,
     private readonly choices: AttachmentChoiceService,
     private readonly orchestrator: OrchestratorService,
+    private readonly ai: AiDocumentService,
+    private readonly aiUsage: AiUsageService,
   ) {}
 
   onModuleInit() {
@@ -158,6 +164,8 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   private async handleLinked(msg: InboundRow, userId: string): Promise<void> {
     const attachment = msg.message_type === "image" || msg.message_type === "document";
     if (attachment && !msg.text?.trim()) return this.askAboutAttachment(msg, userId);
+    const asNote = attachment ? parseNoteCaption(msg.text) : null;
+    if (asNote) return this.handleNote(msg, userId, asNote.title);
     if (msg.message_type === "image") {
       const save = parseSaveCaption(msg.text);
       return save ? this.handleDocument(msg, userId, save.name) : this.handleReceiptImage(msg, userId);
@@ -257,6 +265,48 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
       if (!(err instanceof MediaRejectedError)) throw err;
       await this.finish(msg.id, "failed", err.reason);
       await this.reply(userId, msg, err.reason === "unsupported_type" ? `I can only save ${SUPPORTED_FILES}.` : MEDIA_REJECTED_REPLY[err.reason]!);
+    }
+  }
+
+  /** "Save as notes for dieting" on a photo or file: its text is read and kept as a note, not the picture as a document. */
+  private async handleNote(msg: InboundRow, userId: string, title: string | null): Promise<void> {
+    try {
+      const bytes = await this.media.fetchFile(userId, msg);
+      const mime = sniffDocumentMime(bytes);
+      if (!mime) throw new MediaRejectedError("unsupported_type");
+      const text = await this.readText(userId, bytes, mime, msg.media_filename);
+      if (text === "limit") {
+        await this.finish(msg.id, "done", "ai_limit");
+        return this.reply(userId, msg, "I've reached today's reading limit, so I couldn't read this one. Type the note, or try again tomorrow.");
+      }
+      if (!text) {
+        await this.finish(msg.id, "done", "no_text");
+        return this.reply(userId, msg, 'I couldn\'t find any text to keep as a note. Type it as a message, or caption the photo "save" to keep it as a document.');
+      }
+      const result = await this.orchestrator.saveNote({ inboundMessageId: msg.id, userId, text: msg.text ?? "", replyToProviderId: msg.reply_to_provider_id }, title, text);
+      await this.finish(msg.id, result.status, result.error);
+      await this.reply(userId, msg, result.reply);
+    } catch (err) {
+      if (!(err instanceof MediaRejectedError)) throw err;
+      await this.finish(msg.id, "failed", err.reason);
+      await this.reply(userId, msg, MEDIA_REJECTED_REPLY[err.reason]!);
+    }
+  }
+
+  /** The file's text: read on our own server when it reads well, otherwise by the paid model within the daily limit. */
+  private async readText(userId: string, bytes: Buffer, mime: string, filename: string | null): Promise<string | null | "limit"> {
+    const read = await localReader()?.read(bytes, mime);
+    if (read?.status === "ok" && readsWell(read.value)) return read.value.text;
+    if (!(await this.aiUsage.allowed(userId))) return "limit";
+    await this.aiUsage.reserve(userId);
+    const timezone = (await this.pool.query<{ timezone: string }>("SELECT timezone FROM users WHERE id = $1", [userId])).rows[0]?.timezone ?? "UTC";
+    try {
+      const res = await this.ai.analyzeDocument({ bytes, mime, filename, today: todayInTimeZone(timezone) });
+      await this.aiUsage.addCost(userId, res.costMicros);
+      return res.analysis.extracted_text?.trim() || (read?.status === "ok" ? read.value.text : null) || null;
+    } catch (err) {
+      this.log.warn(`reading a note photo failed: ${(err as Error).message}`);
+      return read?.status === "ok" && read.value.text ? read.value.text : null;
     }
   }
 

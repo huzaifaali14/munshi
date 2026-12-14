@@ -35,6 +35,53 @@ const sameWord = (a: string, b: string) => a === b || (a.length >= 4 && b.length
 /** Whether most words of a proposed text come from the user. */
 export const saidByUser = (proposed: string, userTexts: string[]): boolean => textGrounded(proposed, words(userTexts.join("\n")));
 
+/** A short add-on to the message before it: "from documents", "the invoice one", "yes the second". */
+const ADD_ON = /^(?:(?:yes|no|from|in|on|it'?s|i mean)\b(?:\s+\S+){0,5}|(?:the|my|that|this)(?:\s+\S+){0,2})$/i;
+
+/** The message being answered, with the one before it when this one only completes it. */
+export function currentRequest(userTexts: string[]): string {
+  const last = (userTexts[userTexts.length - 1] ?? "").trim();
+  return (ADD_ON.test(last) && !last.includes("?") ? userTexts.slice(-2) : [last]).join("\n");
+}
+
+/** "delete all my expenses": the user means many records, however the model splits it up. */
+export const asksForAll = (text: string): boolean => EVERY.test(text);
+
+/**
+ * How a change to a saved record describes its target, cut down to what the user actually said. The model often adds the
+ * record's full name, date or "all" from a list it read; those parts are dropped instead of refusing the whole change, so
+ * the server searches only by the user's words and asks them to pick when several records match. Values to write are
+ * left alone: they are still checked by groundingProblem.
+ */
+export function narrowToUser(action: IntentAction, userTexts: string[]): IntentAction {
+  const asked = currentRequest(userTexts);
+  if (action.type !== "item.delete" && action.type !== "item.update" && action.type !== "item.restore" && action.type !== "expense.confirm") return action;
+  const userText = userTexts.join("\n");
+  const userWords = words(userText);
+  const p = { ...action.payload };
+  if (p.query && !words(p.query).every((w) => userWords.some((u) => sameWord(w, u)))) {
+    p.query = p.query
+      .split(/\s+/)
+      .filter((token) => {
+        const ws = words(token);
+        return ws.length === 0 ? /^[^\p{L}\p{N}]*$/u.test(token) : ws.every((w) => userWords.some((u) => sameWord(w, u)));
+      })
+      .join(" ")
+      .trim();
+  }
+  // Dates, amounts and "all" belong to one request. An earlier "this week" or "all" must not carry over to this one.
+  if (p.period && !textGrounded(p.period, words(asked))) p.period = null;
+  if (p.amount) {
+    const parsed = parseAmountWithSuffix(p.amount, 2);
+    const newAmount = "changes" in p ? p.changes?.amount : null;
+    // "the uber was actually 550": 550 is the new amount, not how to find the record.
+    const isNewAmount = !!newAmount && parseAmountWithSuffix(newAmount, 2)?.minor === parsed?.minor;
+    if (!parsed || isNewAmount || !amountsInText(asked, 2).amounts.includes(parsed.minor)) p.amount = null;
+  }
+  if (p.all && !EVERY.test(asked)) p.all = false;
+  return { ...action, payload: p } as IntentAction;
+}
+
 function textGrounded(proposed: string, userWords: string[]): boolean {
   const ws = words(proposed);
   if (ws.length === 0) return true;
@@ -85,8 +132,9 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
       const p = action.payload;
       // The record must be described in the user's words, so text planted in a document cannot pick a target.
       if (p.query && !textGrounded(p.query, userWords)) return { kind: "text" };
-      // The target may come from earlier messages ("delete it"), but the ask to delete must be in this one.
-      if (action.type === "item.delete" && !DELETE.test(userTexts[userTexts.length - 1] ?? "")) return { kind: "text" };
+      // The target may come from earlier messages ("delete it"), but the ask to delete must be in this message or the one
+      // just before it ("delete the pharmacy receipt" + "from documents"), never only somewhere further back.
+      if (action.type === "item.delete" && !DELETE.test(currentRequest(userTexts))) return { kind: "text" };
       if (!p.query && !p.all && action.type !== "expense.confirm" && !p.amount && !p.period) return { kind: "text" };
       if (p.all && !EVERY.test(userText)) return { kind: "text" };
       if (p.period && !textGrounded(p.period, userWords)) return { kind: "text" };
@@ -100,7 +148,7 @@ export function groundingProblem(action: IntentAction, userTexts: string[], defa
       if (ch) {
         if (ch.amount && !said(ch.amount, ch.currency)) return { kind: "amount" };
         if (ch.currency && !currencyGrounded(currencyOf(ch.currency, defaultCurrency), defaultCurrency, userText)) return { kind: "amount" };
-        for (const v of [ch.name, ch.content, ch.when, ch.category]) if (v && !textGrounded(v, userWords)) return { kind: "text" };
+        for (const v of [ch.name, ch.content, ch.append, ch.when, ch.category]) if (v && !textGrounded(v, userWords)) return { kind: "text" };
         if (ch.status && !(ch.status === "done" ? DONE : REOPEN).test(userText)) return { kind: "text" };
       }
       return null;

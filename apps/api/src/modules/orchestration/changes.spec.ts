@@ -1,8 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { nameWords } from "./changes.service";
+import { nameWords, splitListLine } from "./changes.service";
 import { AgentToolsService } from "./agent-tools";
-import { choiceAnswer } from "./orchestrator.service";
+import { choiceAnswer, parseBulkDelete, parseDelete } from "./orchestrator.service";
+
+describe("splitListLine", () => {
+  it("drops what our own lists add after a name", () => {
+    assert.deepEqual(splitListLine("Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04"), { name: "Bashir Sons Pharmacy Receipt", type: "invoice", day: "2026-12-04" });
+    assert.deepEqual(splitListLine("5. ID Front (ID) - Expires on 2031-02-06, added on 2026-12-03"), { name: "ID Front", type: "id", day: "2026-12-03" });
+    assert.deepEqual(splitListLine("fridge warranty"), { name: "fridge warranty", type: null, day: null });
+  });
+  it("matches plurals to singulars", () => {
+    assert.deepEqual(nameWords("pharmacy receipts"), ["pharmacy", "receipt"]);
+    assert.deepEqual(nameWords("glass"), ["glass"]);
+  });
+});
+
 
 describe("nameWords", () => {
   it("keeps the words that name a record and drops the rest", () => {
@@ -50,5 +63,27 @@ describe("change tools", () => {
 
   it("refuse an unknown kind", () => {
     assert.ok("error" in tools.toAction(ctx, "delete_item", { kind: "user", name: "me" }));
+  });
+
+  it("read a name put in amount, and ignore a placeholder name", () => {
+    const out = tools.toAction(ctx, "delete_item", { kind: "note", name: "(no title)", amount: "buy protein powder and oats" });
+    assert.ok("action" in out);
+    assert.deepEqual(out.action.payload, { kind: "note", query: "buy protein powder and oats", amount: null, period: null, all: false });
+  });
+});
+
+describe("delete commands read in code", () => {
+  it("reads a name and, when said, the kind", () => {
+    assert.deepEqual(parseDelete("delete the uber expense"), { kind: "expense", query: "uber" });
+    assert.deepEqual(parseDelete("Delete Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04"), { kind: null, query: "Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04" });
+    assert.deepEqual(parseDelete("remove tile bill from documents"), { kind: "document", query: "tile bill" });
+  });
+  it("leaves anything that needs the conversation to the agent", () => {
+    for (const t of ["delete it", "delete the last expense", "delete tea and remind me to buy more", "delete drink water from my dieting note", "delete eggs in my dieting note", "how do i delete a note", "delete the note"]) assert.equal(parseDelete(t), null, t);
+  });
+  it("reads delete all with an optional date", () => {
+    assert.deepEqual(parseBulkDelete("delete all expenses from today", "2026-12-14"), { kind: "expense", query: "", period: "today", all: true });
+    assert.deepEqual(parseBulkDelete("delete all my notes", "2026-12-14"), { kind: "note", query: "", period: null, all: true });
+    assert.equal(parseBulkDelete("delete all expenses at kfc", "2026-12-14"), null);
   });
 });

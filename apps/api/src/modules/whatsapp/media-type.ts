@@ -31,6 +31,17 @@ const DOCUMENT_WORDS =
 /** Signs that the photo is about money after all ("passport fee 3000"). */
 const MONEY_WORDS = /\d{2,}|\b(?:receipt|bill|invoice|fees?|paid|payment|spent|bought|cost|price|renewal)\b/i;
 
+const NOTE_CAPTION = /^\s*(?:please\s+)?(?:(?:save|keep|add|store|put|make|take|turn)\b[\s\w']{0,20}?\bnotes?\b|notes?\b)/i;
+const NOTE_LEAD =
+  /^\s*(?:please\s+)?(?:(?:save|keep|add|store|put|make|take|turn)\s+)?(?:(?:it|this|that|these|them)\s+)?(?:(?:as|to|in|into|a|an|my|the|in to)\s+)*notes?\b(?:\s+(?:for|about|on|of|called|named|titled|re))?[\s:,.-]*/i;
+
+/** A photo or file captioned "save as note(s) for dieting" or "note: ..." is to be read and kept as a note: title "dieting". */
+export function parseNoteCaption(caption: string | null): { title: string | null } | null {
+  if (!caption || !NOTE_CAPTION.test(caption)) return null;
+  const title = caption.replace(NOTE_LEAD, "").replace(/[\s:,.-]+$/, "").trim();
+  return { title: title ? title.slice(0, 200) : null };
+}
+
 /** A photo captioned "save ...", or with the name of a document, belongs in the vault, not the receipt reader. */
 export function parseSaveCaption(caption: string | null): { name: string | null } | null {
   if (!caption) return null;

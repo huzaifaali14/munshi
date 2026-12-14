@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { routerResultSchema, type IntentAction } from "@munshi/contracts";
-import { routeByRules, shiftDecimal } from "./rule-router";
+import { routeByRules, shiftDecimal, splitCategory, splitDay } from "./rule-router";
 import type { RouterInput } from "./router";
 
 const route = (text: string) => {
@@ -130,5 +130,20 @@ describe("routeByRules", () => {
     const r = route("what is the weather like");
     assert.equal(r.needs_clarification, true);
     assert.equal(r.actions[0]!.type, "clarify");
+  });
+});
+
+describe("expense words after the amount", () => {
+  it("takes the day out of the name", () => {
+    assert.deepEqual(splitDay("uber yesterday", "2026-12-08"), { rest: "uber", day: "2026-12-07" });
+    assert.deepEqual(splitDay("lunch on monday", "2026-12-08"), { rest: "lunch", day: "2026-12-07" });
+    assert.deepEqual(splitDay("fuel 2 days ago", "2026-12-08"), { rest: "fuel", day: "2026-12-06" });
+    assert.deepEqual(splitDay("sunday market", "2026-12-08"), { rest: "market", day: "2026-12-06" });
+    assert.deepEqual(splitDay("groceries", "2026-12-08"), { rest: "groceries", day: null });
+  });
+  it("reads a category the user named", () => {
+    assert.deepEqual(splitCategory("groceries at imtiaz", ["Food", "Groceries"]), { merchant: "imtiaz", category: "Groceries" });
+    assert.deepEqual(splitCategory("food", ["Food"]), { merchant: "food", category: "Food" });
+    assert.deepEqual(splitCategory("lunch at cafe flo", ["Food"]), { merchant: "lunch at cafe flo", category: null });
   });
 });

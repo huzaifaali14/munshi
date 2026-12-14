@@ -1,4 +1,28 @@
 import { parsePeriodPhrase } from "../../common/period";
+import { dayFromWords } from "../../common/day-words";
+
+const DAY_WORDS = String.raw`(?:today|yesterday|day before yesterday|\d{1,2}\s+days?\s+ago|(?:last|this|on)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|on\s+\d{4}-\d{2}-\d{2}|on\s+\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}|on\s+[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?)`;
+
+/**
+ * Splits a day out of what follows the amount: "uber yesterday" -> name "uber", day = yesterday's date.
+ * The day is only taken when it resolves; otherwise the words stay in the name.
+ */
+export function splitDay(rest: string, today: string): { rest: string; day: string | null } {
+  const m = rest.match(new RegExp(String.raw`(?:^|\s)(${DAY_WORDS})(?=\s|[.,!]|$)`, "i"));
+  if (!m) return { rest, day: null };
+  const day = dayFromWords(m[1]!.replace(/^on\s+/i, ""), today, "past");
+  if (!day) return { rest, day: null };
+  return { rest: rest.replace(m[0], " ").replace(/\s+/g, " ").trim(), day };
+}
+
+/** "groceries at imtiaz" with a Groceries category -> category Groceries, merchant "imtiaz". */
+export function splitCategory(rest: string, categories: string[]): { merchant: string; category: string | null } {
+  const norm = (s: string) => s.toLowerCase().replace(/s$/, "");
+  const find = (word: string) => categories.find((c) => norm(c) === norm(word.trim())) ?? null;
+  const at = rest.match(/^(.+?)\s+(?:at|from)\s+(.+)$/i);
+  if (at && find(at[1]!)) return { merchant: at[2]!.trim(), category: find(at[1]!) };
+  return { merchant: rest, category: find(rest) };
+}
 import { CURRENCY_EXPONENTS, parseAmountText, type IntentAction, type QUERY_OPERATIONS, type RouterResult } from "@munshi/contracts";
 import type { RouterInput } from "./router";
 
@@ -86,9 +110,11 @@ export function routeByRules(input: RouterInput): RouterResult {
     const currency = currencyOf(m[3], input.defaultCurrency);
     const amount = toMinor(m[1]!, m[2], currency);
     if (amount == null) return clarify("I couldn't read that amount. Try something like: spent 500 on lunch.");
+    const dated = splitDay(m[4]!.trim(), input.today);
+    const named = splitCategory(dated.rest, input.expenseCategories);
     return act({
       type: "expense.create",
-      payload: { merchant: m[4]!.trim() || "Expense", transaction_date: null, amount_minor: amount, currency, category: null, payment_method: null },
+      payload: { merchant: named.merchant || "Expense", transaction_date: dated.day, amount_minor: amount, currency, category: named.category, payment_method: null },
     });
   }
 
@@ -96,7 +122,8 @@ export function routeByRules(input: RouterInput): RouterResult {
     const currency = currencyOf(m[3], input.defaultCurrency);
     const amount = toMinor(m[1]!, m[2], currency);
     if (amount == null) return clarify("I couldn't read that amount. Try something like: received 250000 from salary.");
-    return act({ type: "income.create", payload: { source: m[4]!.trim() || "Income", amount_minor: amount, currency, received_on: null } });
+    const dated = splitDay(m[4]!.trim(), input.today);
+    return act({ type: "income.create", payload: { source: dated.rest || "Income", amount_minor: amount, currency, received_on: dated.day } });
   }
 
   // Currency conversion: "convert 50 usd to pkr", "50 dollars in rupees", "usd to pkr". The server reads the amount and applies the rates.

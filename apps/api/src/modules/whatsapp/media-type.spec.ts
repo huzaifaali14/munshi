@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseSaveCaption, sniffAudio, sniffImageMime } from "./media-type";
+import { parseNoteCaption, parseSaveCaption, sniffAudio, sniffImageMime } from "./media-type";
 
 describe("sniffImageMime", () => {
   it("detects images by magic bytes", () => {
@@ -54,5 +54,21 @@ describe("parseSaveCaption", () => {
     assert.equal(parseSaveCaption("lunch"), null);
     assert.equal(parseSaveCaption("saved 200 on fuel"), null);
     assert.equal(parseSaveCaption(null), null);
+  });
+});
+
+describe("parseNoteCaption", () => {
+  it("reads a request to keep a photo as a note, with its title", () => {
+    assert.deepEqual(parseNoteCaption("Save as notes for dieting"), { title: "dieting" });
+    assert.deepEqual(parseNoteCaption("save this as a note"), { title: null });
+    assert.deepEqual(parseNoteCaption("note: gym plan"), { title: "gym plan" });
+    assert.deepEqual(parseNoteCaption("add to my notes about protein intake"), { title: "protein intake" });
+    assert.deepEqual(parseNoteCaption("keep it in notes"), { title: null });
+  });
+  it("leaves other captions alone", () => {
+    assert.equal(parseNoteCaption("save passport"), null);
+    assert.equal(parseNoteCaption("lunch 500"), null);
+    assert.equal(parseNoteCaption("noted, this is my id"), null);
+    assert.equal(parseNoteCaption(null), null);
   });
 });
