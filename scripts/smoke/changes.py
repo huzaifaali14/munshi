@@ -2,7 +2,7 @@
 and copies the user's words); finding the record, the checks, undo, the trash and the database are real. Start the API first:
   GRAPH_API_BASE=http://localhost:4010 WHATSAPP_ACCESS_TOKEN=test WHATSAPP_PHONE_NUMBER_ID=1 \\
   AI_PROVIDER=openai OPENAI_API_KEY=test OPENAI_BASE_URL=http://localhost:4011/v1 node apps/api/dist/main.js"""
-import base64, hashlib, json, struct, subprocess, threading, time, urllib.request, zlib
+import base64, datetime, hashlib, json, struct, subprocess, threading, time, urllib.request, zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 B = "http://localhost:4000/api/v1"
@@ -20,7 +20,10 @@ class Graph(BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(out)
 
 def call(i, name, args): return {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+# A weekday three days ahead: on that day itself "friday" is rightly asked about (today or next week?).
+day = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5))) + datetime.timedelta(days=3)).strftime("%A")
 SCRIPT = {
+    f"move the dentist reminder to {day.lower()} 6pm": [("update_item", {"kind": "reminder", "name": "dentist", "changes": {"when": f"{day.lower()} 6pm"}})],
     "delete my fridge warranty": [("delete_item", {"kind": "document", "name": "fridge warranty"})],
     "delete the fridge one": [("delete_item", {"kind": "document", "name": "fridge"})],
     "rename passport scan to passport 2026": [("update_item", {"kind": "document", "name": "passport scan", "changes": {"name": "Passport 2026"}})],
@@ -30,7 +33,6 @@ SCRIPT = {
     "bring back cafe flo": [("restore_item", {"kind": "expense", "name": "cafe flo"})],
     "what does this pdf say?": [("delete_item", {"kind": "document", "name": "passport"})],
     "delete my passport": [("delete_item", {"kind": "document", "name": "passport"})],
-    "move the dentist reminder to friday 6pm": [("update_item", {"kind": "reminder", "name": "dentist", "changes": {"when": "friday 6pm"}})],
     "set the passport expiry to 1 march 2030": [("update_item", {"kind": "document", "name": "passport", "changes": {"when": "1 march 2030"}})],
     "change cafe flo to 99000": [("update_item", {"kind": "expense", "name": "cafe flo", "changes": {"amount": "9,900"}})],
     "add drink water to my diet note": [("update_item", {"kind": "note", "name": "diet", "changes": {"append": "drink water"}})],
@@ -131,9 +133,9 @@ r = send(A_WA, "i called the bank, mark it done")
 check("ticking off a task", psql(f"SELECT status FROM tasks WHERE user_id='{A}' AND title ILIKE '%bank%'") == "done" and "Done" in r, r)
 
 send(A_WA, "remind me tomorrow 9am to go to the dentist")
-r = send(A_WA, "move the dentist reminder to friday 6pm")
+r = send(A_WA, f"move the dentist reminder to {day.lower()} 6pm")
 when = psql(f"SELECT to_char(scheduled_at AT TIME ZONE 'Asia/Karachi', 'Dy HH24:MI') FROM reminders WHERE user_id='{A}' AND title ILIKE '%dentist%'")
-check("moving a reminder", when == "Fri 18:00", f"{when} {r}")
+check("moving a reminder", when == f"{day[:3]} 18:00", f"{when} {r}")
 
 live = lambda: psql(f"SELECT count(*) FROM transactions WHERE user_id='{A}' AND deleted_at IS NULL")
 r = send(A_WA, "delete all expenses from today")

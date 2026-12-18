@@ -99,6 +99,7 @@ export function systemPrompt(i: AgentInput): string {
     "- Only propose changes the user's latest message (or their earlier turns) asks for, using their words and amounts. The server refuses a change whose text or amount is not in the user's own messages.",
     "- Earlier messages are included for context only. Act on the latest user message; when it answers a question you asked, combine it with the earlier request.",
     `- When the latest message only states something to keep (a list of things, a fact, a text) and says neither what to do with it nor an amount or time, and it doesn't answer your last question, call ${ASK_WHAT_TO_SAVE}: the server asks whether it is a note, document, expense or task. Never guess one of these, and never ask for an amount unless the user talks about money. Judge the message itself: an expense or note earlier in the conversation says nothing about a new list.`,
+    "- A pasted bank, card or wallet alert (\"PKR 1,078.40 charged at CLIVE LAHORE ... on 18-Dec-2026\", \"debited\", \"paid to\", \"purchase at\") is a spending record to save: call create_expense with the amount and currency as written, the merchant, and the date in the alert. \"Credited\" or \"received from\" alerts are income. Each alert is a new record, even if the same shop appears earlier in the conversation.",
     "- If something needed is missing or unclear (an amount, a reminder time), ask one short question instead of guessing.",
     "- If the message is chit-chat or out of scope, answer briefly and mention what you can do.",
     "- Changing saved records: delete_item, update_item, restore_item and confirm_expense, with the user's own words for the record in name. The server finds it, asks the user to pick when several match, and replies with what changed and how to undo it. Never pass ids or names that only appeared in tool results. Use all only when the user said all/every. To tick off a task use update_item with changes.status done; to rename, changes.name. To add a line to a note use changes.append (keeps the rest); changes.content replaces the whole text. To set or clear a document's expiry date, update_item with kind document and changes.when (the server then reminds the user before it expires). \"Delete all ...\" is ONE delete_item call with all true (and when for the dates), never one call per record. Put only the record's name in name; a date goes in when only when the user picks the record by its date. When the user copies a line from a list (\"Tile Bill (Invoice) - Added on 2026-12-03\"), pass it as they wrote it; the server reads the name, type and date from it.",
@@ -108,6 +109,14 @@ export function systemPrompt(i: AgentInput): string {
     "- Summarise tool results for the user in a few lines: dates, names and amounts as returned. Do not invent fields.",
   ].join("\n");
 }
+
+/** The model wrote what the server wrote after an earlier change ("Saved expense: ..."), instead of calling a tool. */
+export const copiesServerReply = (answer: string, history: AgentTurn[] | undefined): boolean => {
+  if (answer.includes(SERVER_RESULT)) return true;
+  const firstLine = (s: string) => s.replace(SERVER_RESULT, "").trim().split("\n")[0]!.split(" · ")[0]!.trim().toLowerCase();
+  const head = firstLine(answer);
+  return head.length >= 8 && (history ?? []).some((h) => h.assistant.startsWith(SERVER_RESULT) && firstLine(h.assistant) === head);
+};
 
 /** The bot's last message asked something, so the next one may be the answer. */
 export const endsWithQuestion = (reply: string | null | undefined): boolean => /\?\s*(?:\([^)]*\))?\s*$/.test(reply ?? "");
@@ -167,6 +176,14 @@ export class AgentService {
         if (isNew && actions.length === 0 && !blockedWrite) return { answer: null, actions, clarification: null, readsUsed, blockedWrite, askWhatToSave: true, costMicros, steps: step };
         if (answer && actions.length === 0 && !blockedWrite && CLAIMS_CHANGE.test(answer)) {
           this.log.warn(`agent claimed a change without proposing one: ${answer.slice(0, 120)}`);
+          if (!corrected && step < MAX_STEPS && copiesServerReply(answer, input.history)) {
+            // A message like an earlier one gets the earlier reply copied, and a reminder doesn't stop that: the earlier
+            // conversation is what it copies, so the message is tried again on its own.
+            corrected = true;
+            messages.splice(1, messages.length - 1, { role: "user", content: input.text });
+            answer = null;
+            continue;
+          }
           if (!corrected && step < MAX_STEPS) {
             corrected = true;
             messages.push({ role: "assistant", content: answer }, { role: "user", content: "(Automatic check, not from the user: nothing was changed, because you called no tool. Earlier replies like \"Updated note ...\" were written by the server after its tools ran; writing such text yourself changes nothing. Do what the user's latest message asks by calling the tool now (update_item, delete_item, restore_item, confirm_expense or create_*), without asking them to confirm. If their message asked for no change, answer it without saying anything was changed.)" });

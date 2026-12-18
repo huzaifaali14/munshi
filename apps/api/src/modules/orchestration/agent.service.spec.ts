@@ -91,6 +91,18 @@ describe("AgentService", () => {
     assert.match(answer.clarification!, /amount/);
   });
 
+  it("tries a message again on its own when the model copies an earlier saved reply", async () => {
+    const sms = "Expense\nPKR 1,078.40 charged at CLIVE LAHORE for card used on 18-Dec-2026 at 16:08 TID:351545";
+    const history = [{ user: "Expense\nPKR 2,719.40 charged at CLIVE LAHORE for card used on 18-Dec-2026", assistant: "(server result) Saved expense: CLIVE LAHORE · PKR 2,719.40 · Other" }];
+    for (const copied of ["(server result) Saved expense: CLIVE LAHORE · PKR 1,078.40 · Other", "Saved expense: CLIVE LAHORE · PKR 1,078.40 · Other"]) {
+      const { agent, chat } = agentWith([{ content: copied }, { toolCalls: [call("c1", "create_expense", { amount: "1,078.40", currency: "PKR", merchant: "CLIVE LAHORE" })] }, { content: null }]);
+      const r = await agent.run({ ...input(sms), history });
+      assert.equal(r.actions.length, 1, copied);
+      assert.deepEqual(chat.seen[1]!.map((m) => m.role), ["system", "user"]); // the earlier conversation it copied is left out
+      assert.equal(chat.seen[1]!.at(-1)!.content, sms);
+    }
+  });
+
   it("corrects a claimed change that no tool made", async () => {
     const { agent } = agentWith([{ content: "Updated note “gym”: text “tue”." }, { content: "Updated note “gym”: text “tue”." }]);
     const r = await agent.run(input("change my gym note to tue"));
