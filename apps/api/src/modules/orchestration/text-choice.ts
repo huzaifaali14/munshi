@@ -37,6 +37,19 @@ export function statesOnly(text: string): boolean {
 /** Whether an expense was read into a message that has neither an amount nor any talk of money. */
 export const notAboutMoney = (text: string): boolean => statesOnly(text) && !MONEY.test(text) && amountsInText(text, 2).amounts.length === 0;
 
+const MONEY_OUT = /\b(?:sent|paid|transferred|payment)\b[^\n.]{0,40}?\b(?:to|for|at)\s+(?!your\b|you\b)|\b(?:charged|debited|deducted|withdrawn|withdrawal|spent|purchase[ds]?|bought)\b|\bfrom your\s+(?:a\/?c|ac|account|card|wallet)/i;
+const MONEY_IN = /\b(?:received|credited|deposited|earned|refund(?:ed)?|cashback)\b|\b(?:sent|transferred|paid) you\b|\b(?:to|in|into) your\s+(?:a\/?c|ac|account|wallet)/i;
+
+/**
+ * Which way money moved in the user's words: "PKR 2,500 sent to M.ARMAN ... from your AC" is out, "credited to your
+ * account" is in. Null when the words say neither or both, and the model's reading stands.
+ */
+export function moneyDirection(text: string): "out" | "in" | null {
+  const out = MONEY_OUT.test(text);
+  const into = MONEY_IN.test(text);
+  return out === into ? null : out ? "out" : "in";
+}
+
 /** "1. Bathroom tiles / 2. Cleaner / 3. soap": a list and nothing else. Null when it has amounts or asks for something. */
 export function parseBareList(text: string): BareText | null {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);

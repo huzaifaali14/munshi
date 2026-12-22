@@ -7,7 +7,7 @@ import { AgentToolsService, ASK_WHAT_TO_SAVE, isWriteTool, TOOL_SPECS, type Tool
 import { answerProblem } from "./answer-check";
 import { groundingProblem, narrowToUser, saidByUser } from "./grounding";
 import { fixLinkNote } from "./link-save";
-import { copiesQuestion, isSmallTalk, notAboutMoney, statesOnly } from "./text-choice";
+import { copiesQuestion, isSmallTalk, moneyDirection, notAboutMoney, statesOnly } from "./text-choice";
 
 const MAX_STEPS = 5;
 const MAX_CALLS_PER_STEP = 6;
@@ -99,7 +99,7 @@ export function systemPrompt(i: AgentInput): string {
     "- Only propose changes the user's latest message (or their earlier turns) asks for, using their words and amounts. The server refuses a change whose text or amount is not in the user's own messages.",
     "- Earlier messages are included for context only. Act on the latest user message; when it answers a question you asked, combine it with the earlier request.",
     `- When the latest message only states something to keep (a list of things, a fact, a text) and says neither what to do with it nor an amount or time, and it doesn't answer your last question, call ${ASK_WHAT_TO_SAVE}: the server asks whether it is a note, document, expense or task. Never guess one of these, and never ask for an amount unless the user talks about money. Judge the message itself: an expense or note earlier in the conversation says nothing about a new list.`,
-    "- A pasted bank, card or wallet alert (\"PKR 1,078.40 charged at CLIVE LAHORE ... on 18-Dec-2026\", \"debited\", \"paid to\", \"purchase at\") is a spending record to save: call create_expense with the amount and currency as written, the merchant, and the date in the alert. \"Credited\" or \"received from\" alerts are income. Each alert is a new record, even if the same shop appears earlier in the conversation.",
+    "- A pasted bank, card or wallet alert (\"PKR 1,078.40 charged at CLIVE LAHORE ... on 18-Dec-2026\", \"debited\", \"paid to\", \"purchase at\") is a spending record to save: call create_expense with the amount and currency as written, the merchant, and the date in the alert. \"Sent to\", \"transferred to\" or \"payment from your account\" is money going out (an expense); only \"credited\", \"received from\" or \"sent you\" alerts are income. Each alert is a new record, even if the same shop appears earlier in the conversation.",
     "- If something needed is missing or unclear (an amount, a reminder time), ask one short question instead of guessing.",
     "- If the message is chit-chat or out of scope, answer briefly and mention what you can do.",
     "- Changing saved records: delete_item, update_item, restore_item and confirm_expense, with the user's own words for the record in name. The server finds it, asks the user to pick when several match, and replies with what changed and how to undo it. Never pass ids or names that only appeared in tool results. Use all only when the user said all/every. To tick off a task use update_item with changes.status done; to rename, changes.name. To add a line to a note use changes.append (keeps the rest); changes.content replaces the whole text. To set or clear a document's expiry date, update_item with kind document and changes.when (the server then reminds the user before it expires). \"Delete all ...\" is ONE delete_item call with all true (and when for the dates), never one call per record. Put only the record's name in name; a date goes in when only when the user picks the record by its date. When the user copies a line from a list (\"Tile Bill (Invoice) - Added on 2026-12-03\"), pass it as they wrote it; the server reads the name, type and date from it.",
@@ -254,6 +254,16 @@ export class AgentService {
       this.log.warn(`agent read a message without an amount as ${name}; asking what it is`);
       state.askSave();
       return JSON.stringify({ status: "the server is asking the user" });
+    }
+
+    // The model mixes up "sent to" and "received from"; the user's own words say which way the money went.
+    const direction = name === "create_expense" || name === "create_income" ? moneyDirection(text) : null;
+    if (name === "create_income" && direction === "out") {
+      const { source, ...rest } = args as { source?: unknown };
+      [name, args] = ["create_expense", { ...rest, merchant: source }];
+    } else if (name === "create_expense" && direction === "in") {
+      const { merchant, category: _category, payment_method: _method, ...rest } = args as { merchant?: unknown; category?: unknown; payment_method?: unknown };
+      [name, args] = ["create_income", { ...rest, source: merchant }];
     }
 
     if (isWriteTool(name)) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { amountsInText } from "../ai/amount-guard";
-import { asBareText, amountQuestion, copiesQuestion, isServerQuestion, notAboutMoney, parseBareList, parseItemAmounts, parseTextChoice, pricedList, statesOnly, textQuestion } from "./text-choice";
+import { asBareText, amountQuestion, copiesQuestion, isServerQuestion, notAboutMoney, parseBareList, parseItemAmounts, parseTextChoice, pricedList, statesOnly, textQuestion, moneyDirection } from "./text-choice";
 
 const LIST = "1. Bathroom tiles\n2. Cleaner\n3. soap\n4. medicine\n5. toothpaste";
 const items = ["Bathroom tiles", "Cleaner", "soap", "medicine", "toothpaste"];
@@ -79,5 +79,21 @@ describe("other shapes of content", () => {
     assert.ok(copiesQuestion(q));
     assert.ok(isServerQuestion(q) && isServerQuestion(amountQuestion({ items, title: null })) && isServerQuestion(amountQuestion({ items: ["soap"], title: null })));
     assert.ok(!isServerQuestion("Saved expense: rent"));
+  });
+});
+
+describe("moneyDirection", () => {
+  it("reads which way money moved from the alert's words", () => {
+    const out = [
+      "PKR 2,500.00 sent to M.ARMAN PK14TMFBxx093 as RAAST payment from your AC# xxx2606 of KH E JINNAH BR LHR on 21-Dec-2026 at 22:56 TID:468398.",
+      "PKR 1,078.40 charged at CLIVE LAHORE for card used, from A/C xxx2606",
+      "Rs 3000 debited from your account for bill payment",
+      "paid 450 for uber",
+      "transferred 5000 to Ali",
+    ];
+    for (const t of out) assert.equal(moneyDirection(t), "out", t);
+    const into = ["PKR 50,000 received from ACME LTD in your A/C xxx2606", "Your A/C xxx2606 has been credited with PKR 12,000", "Ali sent you Rs 2000", "PKR 5,000 transferred to your account by Ali"];
+    for (const t of into) assert.equal(moneyDirection(t), "in", t);
+    for (const t of ["lunch 800 at cafe flo", "salary 250000", "received 5000 from Ali and paid 2000 to Sara"]) assert.equal(moneyDirection(t), null, t);
   });
 });

@@ -103,6 +103,20 @@ describe("AgentService", () => {
     }
   });
 
+  it("follows the user's words for which way money went", async () => {
+    const sent = "PKR 2,500.00 sent to M.ARMAN PK14TMFBxx093 as RAAST payment from your AC# xxx2606 on 21-Dec-2026 at 22:56 TID:468398.";
+    const out = await agentWith([{ toolCalls: [call("c1", "create_income", { source: "M.ARMAN", amount: "2,500.00", currency: "PKR", date: "2026-11-03" })] }, { content: null }]).agent.run(input(sent));
+    assert.equal(out.actions[0]?.type, "expense.create");
+    assert.equal((out.actions[0]?.payload as { merchant: string }).merchant, "M.ARMAN");
+    assert.equal((out.actions[0]?.payload as { amount_minor: number }).amount_minor, 250000);
+    const got = await agentWith([{ toolCalls: [call("c1", "create_expense", { merchant: "ACME LTD", amount: "50,000", category: "Food" })] }, { content: null }]).agent.run(input("PKR 50,000 received from ACME LTD in your A/C xxx2606"));
+    assert.equal(got.actions[0]?.type, "income.create");
+    assert.equal((got.actions[0]?.payload as { source: string }).source, "ACME LTD");
+    // the model's reading stands when the words say neither
+    const plain = await agentWith([{ toolCalls: [call("c1", "create_income", { source: "freelance", amount: "9000" })] }, { content: null }]).agent.run(input("freelance 9000"));
+    assert.equal(plain.actions[0]?.type, "income.create");
+  });
+
   it("corrects a claimed change that no tool made", async () => {
     const { agent } = agentWith([{ content: "Updated note “gym”: text “tue”." }, { content: "Updated note “gym”: text “tue”." }]);
     const r = await agent.run(input("change my gym note to tue"));
