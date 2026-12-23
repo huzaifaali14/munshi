@@ -1,0 +1,37 @@
+PASS list returns both expenses
+PASS auto expense posted w/ category+receipt
+PASS uncertain expense pending_review w/ reasons
+PASS detail includes items
+PASS owner downloads own receipt (png)
+PASS other user cannot read receipt file
+PASS other user cannot read expense
+PASS other user cannot edit expense
+PASS other user cannot delete expense
+PASS other user's list is empty
+PASS invalid session rejected
+PASS edit amount bumps version
+PASS stale version -> 409
+PASS negative amount -> 400
+PASS unknown category -> 422
+PASS body user_id ignored (no 500)
+PASS confirm -> posted
+PASS confirm again -> 409
+PASS receipt marked confirmed
+PASS manual create (case-insensitive category)
+PASS same idempotency key -> same record
+PASS key reuse w/ different body -> 422
+PASS unsupported currency -> 422
+PASS bad date -> 400
+PASS POST with foreign origin -> 403 or ok-with-guard
+PASS pagination: 3 distinct expenses over 2 pages
+PASS search by merchant
+PASS filter by status
+PASS limit>100 -> 400
+PASS bad uuid -> 400
+PASS income create
+PASS income list isolated from expenses
+PASS expenses list excludes income
+PASS categories filter
+PASS delete -> 204
+PASS deleted expense -> 404
+audit actions: expense.confirmed,expense.created,expense.created_from_receipt,expense.deleted,expense.updated,income.created

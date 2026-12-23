@@ -1,0 +1,21 @@
+PASS lists today's note
+PASS does not list older notes or other users' notes
+PASS lists the task due this week only
+PASS lists reminders
+PASS lists matching expenses, only the user's own
+PASS analytics through a tool
+PASS small talk is answered directly
+PASS write tools are executed by the server, not the model
+PASS the model's own claims are not relayed
+PASS amount 45,256 is forty-five thousand
+PASS reminder stored
+PASS the agent can ask a question
+PASS the next message is understood in context
+PASS a task the user never asked for is refused
+PASS a task the user asked for is added in the same message as a read
+PASS a weekday and a rough amount find the record
+PASS a match on another date is offered
+PASS amounts far off do not match, nor other users' records
+PASS a misread amount from the model is never saved (asks instead)
+PASS exact commands still skip the model
+PASS tokens were counted against the daily limit

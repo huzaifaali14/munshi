@@ -1,0 +1,23 @@
+PASS finds notes and tasks
+PASS note matches stem words
+PASS spans expenses and income
+PASS expense result shows the amount
+PASS types filter limits sources
+PASS never returns another user's records
+PASS other user sees only their own
+PASS a % in the query is literal, not a wildcard
+PASS an underscore is literal too
+PASS SQL-ish input is just text
+PASS one-character query -> 400
+PASS unknown source type -> 400
+PASS unauthenticated -> 401
+PASS CSV headers and download disposition
+PASS amounts are exact decimals in the currency's precision
+PASS zero-decimal currency has no fraction; commas are quoted
+PASS formula-looking merchants are neutralised
+PASS range filter excludes older records
+PASS other user's rows are never exported
+PASS type + range filters
+PASS income-only export of an empty range is header-only
+PASS inverted range -> 400
+PASS CSV requires a session

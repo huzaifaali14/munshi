@@ -1,0 +1,25 @@
+PASS upload pdf
+PASS identical upload returns the same record
+PASS only one row stored
+PASS rejects HTML disguised as PDF
+PASS rejects empty upload
+PASS rejects oversize upload
+PASS requires a session
+PASS update metadata
+PASS empty update rejected
+PASS search by title
+PASS search no match
+PASS cross-data search finds the document
+PASS search does not leak to other users
+PASS filename with extension and separators is searchable
+PASS filter by type
+PASS download returns the bytes
+PASS download is an attachment with nosniff
+PASS other user lists nothing
+PASS other user cannot download
+PASS other user cannot edit
+PASS other user cannot delete
+PASS delete
+PASS deleted not listed
+PASS deleted not downloadable
+PASS re-upload after delete works

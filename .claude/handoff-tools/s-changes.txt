@@ -1,0 +1,67 @@
+PASS three documents saved
+PASS deleting by name removes exactly that document
+PASS undo brings it back
+PASS two matches are listed and nothing is deleted
+PASS picking a number deletes that one
+PASS a number after the list was answered is not a pick again
+PASS renaming a document
+PASS setting a document's expiry date
+PASS a delete the user never asked for is refused
+PASS another user's documents can't be found or deleted
+PASS changing an expense's amount
+PASS a new amount the user didn't write is refused
+PASS undo restores the old amount
+PASS ticking off a task
+PASS moving a reminder
+PASS deleting all asks for a yes first and deletes nothing yet
+PASS yes deletes them all
+PASS restoring a deleted expense by name
+PASS the trash lists what was deleted
+PASS restoring from the trash
+PASS an unsure receipt is saved for review with a way to confirm it
+PASS confirm accepts it
+PASS undo puts it back to review
+PASS stating the total fixes and confirms it
+PASS a line copied from the document list deletes that document
+PASS adding to a note keeps its text
+PASS undo removes only the added text
+PASS several deletes the user didn't name one by one wait for a yes
+PASS the day in an expense is its date, not part of the name
+PASS a misspelt shop is found, with its items
+PASS a guessed name is offered, not deleted
+PASS yes deletes the offered one
+PASS a bare list after an expense asks what to save it as
+PASS an unclear answer asks again
+PASS 1 saves the whole list as a named note
+PASS undo removes that note
+PASS it can be kept as a document
+PASS each line becomes a task
+PASS an expense asks for the price and saves nothing yet
+PASS prices are saved under the right items
+PASS a total is one expense, not a correction of an older one
+PASS declined: nothing is saved, and a later number does nothing
+PASS a number answers the list, not a photo sent before it
+PASS a new message after the question is handled normally
+PASS a document named only Photo is renamed from its list line
+PASS the photo, without its type, is offered first
+PASS yes renames it
+PASS no name at all still asks which one
+PASS a name made of common words gets an answer and doesn't hold up later messages
+PASS undo removes the document just saved, not the expense before it
+PASS undo removes a photo just saved as a document
+PASS delete all ... except is never read as only those
+PASS a bank alert is saved
+PASS the same alert again asks and saves nothing
+PASS no leaves it saved once
+PASS yes adds it again with the same date and amount
+PASS undo takes back only the second one
+PASS a new alert next to a repeated one is saved
+PASS an alert first pasted with others is recognised on its own
+PASS the same shop and amount with another reference is a new expense
+PASS an alert whose expense was deleted is saved without asking
+PASS a repeated income alert asks too
+PASS add it again also means yes
+PASS typing the same expense twice never asks
+PASS another user's alert is not a repeat
+
+ALL PASS

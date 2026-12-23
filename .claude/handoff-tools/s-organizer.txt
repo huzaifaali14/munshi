@@ -1,0 +1,48 @@
+PASS note create (tags normalised + deduped)
+PASS full-text search finds note
+PASS search stems words
+PASS filter by tag
+PASS pin note
+PASS pinned note listed first
+PASS note pagination
+PASS archive note
+PASS archived hidden from default list
+PASS archived list
+PASS stale note version -> 409
+PASS other user cannot read note
+PASS other user cannot edit note
+PASS other user's search sees nothing
+PASS blank note -> 400
+PASS delete note
+PASS task create (default tz from user)
+PASS complete task sets completed_at
+PASS open filter excludes done
+PASS reopen clears completed_at
+PASS unknown tz -> 422
+PASS other user cannot read task
+PASS past reminder -> 422
+PASS bad rrule -> 422
+PASS bad tz -> 422
+PASS non-ISO time -> 400
+PASS foreign task id -> 422
+PASS cancel reminder
+PASS reminder stored with user's tz
+waiting for scheduler tick (up to 40s)...
+PASS in-window user -> free-form WhatsApp (+ dashboard fallback as nothing could be sent)
+PASS out of window, no consent -> dashboard only
+PASS out of window + consent + approved template -> template send
+PASS template send recorded as template message
+PASS cancelled reminder never fires
+PASS one-time reminder completed
+PASS recurring reminder re-armed for tomorrow
+PASS one fire per reminder (no duplicates)
+PASS dashboard inbox lists undelivered reminders
+PASS other user cannot dismiss
+PASS dismiss inbox item
+PASS dismissed item gone
+PASS active list = recurring only
+PASS rescheduling re-arms a completed reminder
+PASS consent grant -> 204
+PASS status reflects consent
+PASS consent revoked
+PASS consent needs a linked number -> 409

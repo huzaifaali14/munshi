@@ -1,0 +1,23 @@
+PASS 8 rapid 'spend then undo' pairs always run in order
+PASS no stray live expenses after the stress run
+PASS saved
+PASS undo removes the latest save
+PASS nothing left to undo is explained, not an error
+PASS undone record is soft-deleted and audited
+PASS replying to an older confirmation undoes that one only
+PASS plain undo then takes the latest remaining
+PASS multi-action message created three records
+PASS undo removes everything that message created
+PASS correction changes the amount
+PASS correction understands suffixes
+PASS correction is audited with before/after
+PASS over-precise amount is refused, not rounded
+PASS uncertain receipt waits for review
+PASS correcting a pending receipt fixes and confirms it
+PASS unknown reply target is handled
+PASS undo expires after 10 minutes
+PASS a bare correction applies to the latest recent save
+PASS undo right after a correction reverts it instead of deleting the expense
+PASS repeated corrections stack on the same record
+PASS undo reverts only the latest correction
+PASS next undo reverts the one before

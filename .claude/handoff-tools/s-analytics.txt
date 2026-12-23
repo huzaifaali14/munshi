@@ -1,0 +1,36 @@
+PASS biggest expense this month, per currency
+PASS pending, deleted and other users' records are excluded
+PASS biggest expense last month
+PASS all-time maximum
+PASS top merchants ordered by total
+PASS merchant totals add across months
+PASS top item this month
+PASS item totals add across receipts
+PASS no itemised receipts is explained
+PASS stats
+PASS largest income
+PASS report has totals, categories, merchants, largest
+PASS report for last month
+PASS report shows change vs previous period when there is one
+PASS unknown period asks instead of guessing
+PASS top expenses list
+PASS each user sees only their own data
+PASS plain summary unchanged
+PASS converts USD to PKR with the rate and its date
+PASS 45,256 is read as forty-five thousand
+PASS words for currencies
+PASS lakh suffix
+PASS unknown currency is said, not guessed
+PASS bare pair converts one unit
+PASS stats combine currencies when asked
+PASS report shows converted income, spent and net
+PASS summary converts to USD
+--- sample replies ---
+Report: this month (1 Dec 2026 to 23 Dec 2026)
+PKR: income PKR 250,000.00 · spent PKR 23,000.00 (+10% vs previous period) · net PKR 227,000.00
+USD: income USD 0.00 · spent USD 50.00 · net -USD 50.00
+Top categories: Groceries PKR 12,000.00, Fuel PKR 8,000.00, Food PKR 3,000.00, Uncategorized USD 50.00
+Top merchants: Carrefour PKR 12,000.00, Shell PKR 8,000.00, Jalal Sons Bakery PKR 3,000.00
+Largest expense: PKR 12,000.00 · Carrefour · 2026-12-23
+1 record(s) await your review and are not counted.
+Full statement: Statement page in the dashboard.

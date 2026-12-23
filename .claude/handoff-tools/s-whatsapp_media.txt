@@ -1,0 +1,13 @@
+PASS a PDF without a caption is asked about, not saved
+PASS PDF document saved to the vault
+PASS queued for analysis
+PASS same file is not saved twice
+PASS photo captioned 'save' goes to the vault
+PASS other photos still go to the receipt reader
+PASS HTML disguised as PDF is refused
+PASS voice note becomes an expense
+PASS reply echoes what was heard
+PASS transcript stored for retries
+PASS voice note counted against the AI limit
+PASS silent voice note is reported
+PASS non-audio bytes are refused

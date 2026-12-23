@@ -1,0 +1,9 @@
+services:
+  postgres:
+    image: postgres:17
+    environment: { POSTGRES_USER: munshi, POSTGRES_PASSWORD: munshi, POSTGRES_DB: munshi }
+    ports: ["5434:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+  redis:
+    image: redis:7
+    ports: ["6381:6379"]

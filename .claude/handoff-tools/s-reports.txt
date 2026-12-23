@@ -1,0 +1,41 @@
+PASS PKR income
+PASS PKR gross expenses exclude pending and deleted
+PASS PKR refunds
+PASS PKR net expense = expenses - refunds
+PASS PKR net flow
+PASS PKR counts posted records only
+PASS currencies are never mixed
+PASS pending reported separately
+PASS default range = current month
+PASS net flow reconciles with raw rows
+PASS Groceries net of refund
+PASS Fuel total
+PASS USD kept separate
+PASS sorted largest first
+PASS trends include previous month
+PASS trends current month net expense
+PASS empty range -> no rows
+PASS inverted range -> 400
+PASS other user's report is empty
+PASS edited amount flows into reports
+PASS budget create with usage
+PASS budget period round-trips
+PASS overlapping budget -> 409
+PASS other category may share the period
+PASS income category cannot be budgeted -> 422
+PASS reversed period -> 400
+PASS update limit
+PASS stale budget version -> 409
+PASS other user cannot see budgets
+PASS other user cannot edit budget -> 404
+PASS delete budget
+PASS deleted budget frees the period
+PASS goal create
+PASS contribution -> progress 25%
+PASS over-withdrawal -> 422
+PASS withdrawal reduces saved
+PASS zero contribution -> 400
+PASS other user cannot contribute -> 404
+PASS cancel goal
+PASS inactive goal rejects contributions -> 409
+PASS goals isolated per user

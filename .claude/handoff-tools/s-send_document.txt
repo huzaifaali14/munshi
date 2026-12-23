@@ -1,0 +1,29 @@
+PASS three documents saved
+PASS asking for the ID card sends exactly one file
+PASS the file is the ID card photo, uploaded then sent as an image
+PASS reply names what is being sent
+PASS the file went to the asking user
+PASS send recorded as an outbound document
+PASS warranty found by its name
+PASS a vague request lists matches and sends nothing
+PASS one name match is sent even if other documents could match
+PASS another user's documents are never sent
+PASS a caption naming a document saves it, not a receipt
+PASS a photo without a caption asks with numbered options and saves nothing
+PASS saying it is a document saves the waiting photo
+PASS a typo goes to the agent, which saves it; a made-up name is dropped
+PASS saving the same photo twice is recognised
+PASS a follow-up never takes another user's photo
+PASS a bare link is offered to be kept
+PASS save it as docs after a link saves the link, not an older photo
+PASS a link in the same message is saved under its name
+PASS undo removes the saved link
+PASS another user's link is never saved
+PASS a photo sent after the link is what gets saved
+PASS photos sent together are asked about together
+PASS swiping to reply answers for that photo only
+PASS a number never touches another user's photo
+PASS 4 saves nothing
+PASS a closed question is not answered again
+
+ALL PASS

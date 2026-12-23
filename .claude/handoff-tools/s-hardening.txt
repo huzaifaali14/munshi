@@ -1,0 +1,24 @@
+PASS over-cap receipt fails visibly
+PASS failed message is listed
+PASS other user sees no failures
+PASS other user cannot retry it
+PASS retry accepted
+PASS retry saves the expense exactly once
+PASS retrying a finished message -> 409
+PASS failed list is empty again
+PASS retry is audited
+PASS export created and ready
+PASS export contains the user's records
+PASS export holds no secrets or storage paths
+PASS other user cannot read the export
+PASS link-code limited to 5/min per IP
+PASS webhook is never rate limited (signature is the gate)
+PASS wrong confirmation -> 400
+PASS other user's session cannot delete me
+PASS deletion accepted with purge date
+PASS session revoked immediately
+PASS WhatsApp link revoked, reminders cancelled
+PASS data kept during retention
+PASS deleted user's number is treated as unlinked
+PASS deletion is audited
+part 1 done; restart the API (ACCOUNT_RETENTION_DAYS=1), then run: python3 scripts/smoke/hardening.py purge

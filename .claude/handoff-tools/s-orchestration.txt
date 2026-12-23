@@ -1,0 +1,27 @@
+PASS note command saves a note  ['Note saved: "my next review is in December"']
+PASS expense command -> whatsapp expense  ['Saved expense: lunch · PKR 500.00']
+PASS suffix amounts are exact
+PASS income command  ['Saved income: freelance · PKR 250,000.00']
+PASS reminder resolved in the user's time zone  ['Reminder set: "call Sam" · Thu 24 Dec, 17:00']
+PASS task command  ['Task added: "submit the report"']
+PASS multi-action: three independent records
+PASS multi-action: one reply, one line per action  ['Saved income: salary · PKR 250,000.00\nNote saved: "My next review is in December."\nReminder set: "Submit the report" · Thu 24 Dec, 09:00']
+PASS multi-action: salary income created once
+PASS multi-action: reminder at 09:00 local
+PASS ambiguous date asks one question and saves nothing  ['For "renew passport": "next friday" can mean two different days When exactly? (Reply "cancel" to drop it.)']
+PASS answer completes the reminder  ['Reminder set: "renew passport" · Thu 24 Dec, 10:00']
+PASS unrelated message abandons the pending question  ['Note saved: "unrelated thought"']
+PASS cancel drops the pending action
+PASS a failing action does not block the others  ['Note saved: "partial ok"\nCouldn\'t set that reminder: Reminder time is in the past']
+PASS non-allowlisted action from the router is rejected  ['Sorry, I couldn\'t understand that. Try again, or send "help".']
+PASS summary answers from posted data  ['This month:\nPKR: income PKR 500,000.00 · spent PKR 3,000.00 · net PKR 497,000.00']
+PASS search finds the note  ['Matching "december":\n• Note: my next review is in December\n• Note: My next review is in December.']
+PASS recent expenses lists items  ['Recent expenses:\nfuel · PKR 2,500.00 · 2026-12-23\nlunch · PKR 500.00 · 2026-12-23']
+PASS queries create nothing
+PASS unknown text gets guidance, no records  ['I didn\'t catch that. You can send: "note: ...", "task: ...", "remind me tomorrow 5pm to call Sam", "spent 500 on lunch", "received 250000 from salary", "summary", "report", "biggest expense last month", "top items", "convert 50 usd to pkr", or a receipt photo.']
+PASS help
+waiting for sweeper to re-run the multi-action message (up to 75s)...
+PASS re-run replays the same confirmation
+PASS re-run creates no duplicates
+PASS re-run: still exactly 3 action rows
+PASS every sent reply was recorded as sent
