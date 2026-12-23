@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parsePeriodPhrase, previousRange, resolvePeriod } from "./period";
+import { parsePeriodPhrase, rangeFromWords, previousRange, resolvePeriod } from "./period";
 
 describe("resolvePeriod", () => {
   const today = "2026-11-04"; // a Wednesday
@@ -34,6 +34,20 @@ describe("previousRange", () => {
 
   it("is undefined for all time", () => {
     assert.equal(previousRange(resolvePeriod("all_time", "2026-11-04")), null);
+  });
+});
+
+describe("rangeFromWords", () => {
+  const range = (w: string) => { const r = rangeFromWords(w, "2026-12-23"); return r && [r.from, r.to]; };
+  it("reads periods, months and days", () => {
+    assert.deepEqual(range("last week"), ["2026-12-14", "2026-12-20"]);
+    assert.deepEqual(range("in november"), ["2026-11-01", "2026-11-30"]);
+    assert.deepEqual(range("nov 2025"), ["2025-11-01", "2025-11-30"]);
+    assert.deepEqual(range("3 dec"), ["2026-12-03", "2026-12-03"]);
+    assert.deepEqual(range("from yesterday"), ["2026-12-22", "2026-12-22"]);
+  });
+  it("is null when the words say more than when", () => {
+    for (const w of ["except today", "last week at kfc", "before last month", "maybe", "marketing"]) assert.equal(range(w), null, w);
   });
 });
 

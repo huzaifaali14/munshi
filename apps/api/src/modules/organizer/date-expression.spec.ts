@@ -57,6 +57,35 @@ describe("resolveDateExpression", () => {
     assert.equal(at("at 8am").kind, "ambiguous"); // passed today: today or tomorrow?
   });
 
+  it("reads calendar dates", () => {
+    assert.equal(resolved("on 28 december at 5pm"), "2026-12-28 17:00");
+    assert.equal(resolved("jan 5 at 10am"), "2027-01-05 10:00");
+    assert.equal(resolved("5th jan 2028"), "2028-01-05 09:00");
+    assert.equal(resolved("by 30 december"), "2026-12-30 09:00");
+    assert.equal(resolved("28/12 18:30"), "2026-12-28 18:30");
+    assert.equal(resolved("dec 28 14:00"), "2026-12-28 14:00");
+    assert.equal(at("friday 28 december").kind, "ambiguous"); // that day is a Monday
+    assert.equal(at("31 november").kind, "invalid");
+    assert.equal(resolved("on the 5th"), "2026-11-05 09:00");
+    assert.equal(resolved("31st 5pm"), "2026-10-31 17:00");
+  });
+
+  it("reads parts of the day and looser words", () => {
+    assert.equal(resolved("tomorrow morning"), "2026-10-31 09:00");
+    assert.equal(resolved("tomorrow 5 in the evening"), "2026-10-31 17:00");
+    assert.equal(resolved("this evening"), "2026-10-30 18:00");
+    assert.equal(resolved("day after tomorrow at 9am"), "2026-11-01 09:00");
+    assert.equal(resolved("in an hour"), "2026-10-30 13:00");
+    assert.equal(resolved("in half an hour"), "2026-10-30 12:30");
+    assert.equal(at("next week").kind, "ambiguous");
+  });
+
+  it("does not read a time out of a message about something else", () => {
+    for (const other of ["spent 20 on tea", "buy milk at 10am", "lunch 14:30 with ali", "1 shopping list"]) assert.equal(at(other).kind, "invalid", other);
+    assert.equal(at("5").kind, "ambiguous");
+    assert.equal(resolved("5 pm"), "2026-10-30 17:00");
+  });
+
   it("rejects nonsense", () => {
     for (const bad of ["", "soonish", "tomorrow banana", "2026-02-31", "tomorrow 25:00", "tomorrow 13pm", "in 0 days"]) {
       assert.equal(at(bad).kind, "invalid", bad);

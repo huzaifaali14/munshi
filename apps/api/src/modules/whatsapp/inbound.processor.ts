@@ -92,7 +92,10 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
       },
       { connection: this.redis, concurrency: 5 },
     );
-    this.worker.on("failed", (job, err) => this.log.error(`job ${job?.id} failed: ${err.message}`));
+    this.worker.on("failed", (job, err) => {
+      this.log.error(`job ${job?.id} failed: ${err.message}`);
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) void this.giveUp(job.data.inboundMessageId).catch((e) => this.log.error(`giving up on ${job.id}: ${e.message}`));
+    });
 
     this.sweeper = setInterval(() => void this.sweep().catch((e) => this.log.error(`sweep: ${e.message}`)), SWEEP_INTERVAL_MS);
     void this.sweep().catch((e) => this.log.error(`sweep: ${e.message}`));
@@ -101,6 +104,14 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   async onApplicationShutdown() {
     if (this.sweeper) clearInterval(this.sweeper);
     await this.worker?.close();
+  }
+
+  /** Every retry failed. The user is told, and the messages waiting behind this one can go on. */
+  private async giveUp(inboundMessageId: string): Promise<void> {
+    const msg = (
+      await this.pool.query<InboundRow>(`UPDATE inbound_messages SET status = 'failed', error = 'retries_exhausted', processed_at = now() WHERE id = $1 AND status IN ('received', 'processing') RETURNING ${INBOUND_COLUMNS}`, [inboundMessageId])
+    ).rows[0];
+    if (msg) await this.reply(msg.user_id, msg, "Sorry, something went wrong with that message. Please send it again.");
   }
 
   /** Recovers messages that were persisted but never queued (e.g. Redis was down at ingestion time). */
@@ -210,7 +221,7 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     if (!answer) return null;
     const results: { reply: string; transactionId?: string }[] = [];
     if (answer.choice.kind === "ignore") results.push({ reply: answer.waiting.length > 1 ? "Okay, I didn't save them." : "Okay, I didn't save it." });
-    else for (const w of answer.waiting) results.push(await this.applyChoice(userId, w, answer.choice));
+    else for (const [i, w] of answer.waiting.entries()) results.push(await this.applyChoice(userId, w, answer.choice, { inboundId: msg.id, seq: 100 + i }));
     // Links the expenses to this message too, so "undo" right after the answer finds them.
     for (const [seq, r] of results.entries()) {
       if (!r.transactionId) continue;
@@ -226,14 +237,14 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
   }
 
   /** Safe to repeat: a file is stored once by its content and a receipt is logged once per message. */
-  private async applyChoice(userId: string, waiting: WaitingAttachment, choice: Choice): Promise<{ reply: string; transactionId?: string }> {
+  private async applyChoice(userId: string, waiting: WaitingAttachment, choice: Choice, answeredBy: { inboundId: string; seq: number }): Promise<{ reply: string; transactionId?: string }> {
     const row = (await this.pool.query<InboundRow>(`SELECT ${INBOUND_COLUMNS} FROM inbound_messages WHERE id = $1 AND user_id = $2`, [waiting.inboundId, userId])).rows[0]!;
     const lines: string[] = [];
     let transactionId: string | undefined;
     try {
       if (choice.kind === "document" || choice.kind === "both") {
         const name = choice.kind === "document" ? choice.name : null;
-        lines.push(await this.storeDocument(row, userId, name ?? row.media_filename ?? "Photo"));
+        lines.push(await this.storeDocument(row, userId, name ?? row.media_filename ?? "Photo", answeredBy));
       }
       if (choice.kind === "expense" || choice.kind === "both") {
         const result = await this.receipts.process({ userId, inboundMessageId: row.id, caption: null, media: await this.media.fetchReceipt(userId, row) });
@@ -248,17 +259,23 @@ export class InboundProcessor implements OnModuleInit, OnApplicationShutdown {
     return { reply: lines.join("\n"), transactionId };
   }
 
-  private async storeDocument(msg: InboundRow, userId: string, name: string | null): Promise<string> {
+  private async storeDocument(msg: InboundRow, userId: string, name: string | null, savedBy: { inboundId: string; seq: number }): Promise<string> {
     const bytes = await this.media.fetchFile(userId, msg);
     if (!sniffDocumentMime(bytes)) throw new MediaRejectedError("unsupported_type");
     const { document, created } = await this.documents.store(userId, bytes, cleanFilename(name ?? undefined));
     if (!created) return `“${document.title}” is already in your documents.`;
+    // Lets "undo" find this document instead of whatever was saved before it.
+    await this.pool.query(
+      `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json, status, entity_type, entity_id)
+       VALUES ($1, $2, $3, 'document.save', $4, 'done', 'document', $5) ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
+      [userId, savedBy.inboundId, savedBy.seq, JSON.stringify({ type: "document.save", payload: { title: document.title } }), document.id],
+    );
     return `Saved “${document.title}” to your documents.${env.AI_PROVIDER === "openai" ? " I'll read it and remind you before it expires, if it has an expiry date." : ""}`;
   }
 
   private async handleDocument(msg: InboundRow, userId: string, name: string | null): Promise<void> {
     try {
-      const reply = await this.storeDocument(msg, userId, name);
+      const reply = await this.storeDocument(msg, userId, name, { inboundId: msg.id, seq: 0 });
       await this.finish(msg.id, "done", null);
       await this.reply(userId, msg, reply);
     } catch (err) {

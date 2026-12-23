@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import type { IntentAction } from "@munshi/contracts";
 import { addDaysIso, weekdayOf } from "../../common/time";
+import { wordsForDay } from "../ai/rule-router";
 import { AiToolChatService, type AgentMessage } from "../ai/agent-chat";
 import { OpenAiBadOutputError } from "../ai/openai.client";
 import { AgentToolsService, ASK_WHAT_TO_SAVE, isWriteTool, TOOL_SPECS, type ToolContext } from "./agent-tools";
@@ -65,6 +66,7 @@ export const CLAIMS_CHANGE = new RegExp(
 );
 /** A reply about what the user has or hasn't recorded, which is only true if it was just looked up. */
 const STATES_RECORDS = /\b(?:you (?:didn'?t|did not|haven'?t|have not) (?:spen[dt]|sav\w+|record\w*|buy|bought|receive\w*|add\w*)|you (?:don'?t|do not) have (?:any|an?)\b|you (?:spent|earned|received|have (?:a total of )?\d+)|(?:couldn'?t|could not|didn'?t) find|no (?:expenses?|income|notes?|documents?|tasks?|reminders?|spending|records?|transactions?)\b)/i;
+const CONFIRMS = /\b(?:confirm\w*|approve\w*|accept\w*|correct|right|ok(?:ay)?|yes|yep|yeah|good|fine|looks|review\w*|haan|theek|sahi)\b/i;
 const ASKS_WHAT = /\bwhat (?:should i|would you like(?: me)? to|do you want(?: me)? to) do with\b/i;
 const NOT_FOUND = /\b(?:(?:couldn'?t|could not|didn'?t|did not|can'?t) find|no (?:\w+ )?(?:expenses?|notes?|documents?|tasks?|records?|results?|matches)|nothing (?:saved|found|matches))\b/i;
 const NOTHING_CHANGED = 'I didn\'t change anything. Please say it again, for example "rename the gym note to Gym schedule" or "add drink water to my diet note".';
@@ -100,6 +102,7 @@ export function systemPrompt(i: AgentInput): string {
     "- Earlier messages are included for context only. Act on the latest user message; when it answers a question you asked, combine it with the earlier request.",
     `- When the latest message only states something to keep (a list of things, a fact, a text) and says neither what to do with it nor an amount or time, and it doesn't answer your last question, call ${ASK_WHAT_TO_SAVE}: the server asks whether it is a note, document, expense or task. Never guess one of these, and never ask for an amount unless the user talks about money. Judge the message itself: an expense or note earlier in the conversation says nothing about a new list.`,
     "- A pasted bank, card or wallet alert (\"PKR 1,078.40 charged at CLIVE LAHORE ... on 18-Dec-2026\", \"debited\", \"paid to\", \"purchase at\") is a spending record to save: call create_expense with the amount and currency as written, the merchant, and the date in the alert. \"Sent to\", \"transferred to\" or \"payment from your account\" is money going out (an expense); only \"credited\", \"received from\" or \"sent you\" alerts are income. Each alert is a new record, even if the same shop appears earlier in the conversation.",
+    "- A question about something the user may have written down (a wifi password, a size, a birthday, a number) is about their own records: look with list_notes or search_everything before saying you can't help.",
     "- If something needed is missing or unclear (an amount, a reminder time), ask one short question instead of guessing.",
     "- If the message is chit-chat or out of scope, answer briefly and mention what you can do.",
     "- Changing saved records: delete_item, update_item, restore_item and confirm_expense, with the user's own words for the record in name. The server finds it, asks the user to pick when several match, and replies with what changed and how to undo it. Never pass ids or names that only appeared in tool results. Use all only when the user said all/every. To tick off a task use update_item with changes.status done; to rename, changes.name. To add a line to a note use changes.append (keeps the rest); changes.content replaces the whole text. To set or clear a document's expiry date, update_item with kind document and changes.when (the server then reminds the user before it expires). \"Delete all ...\" is ONE delete_item call with all true (and when for the dates), never one call per record. Put only the record's name in name; a date goes in when only when the user picks the record by its date. When the user copies a line from a list (\"Tile Bill (Invoice) - Added on 2026-12-03\"), pass it as they wrote it; the server reads the name, type and date from it.",
@@ -266,6 +269,16 @@ export class AgentService {
       [name, args] = ["create_income", { ...rest, source: merchant }];
     }
 
+    // Sent when "lunch 500" looks like an answer to something; nothing in it accepts or corrects a waiting expense.
+    if (name === "confirm_expense" && !(args as { changes?: unknown }).changes && !CONFIRMS.test(text)) {
+      return JSON.stringify({ error: "the user did not ask to confirm anything. If the message says what was spent, call create_expense" });
+    }
+    // Hindi/Urdu "kal" is yesterday or tomorrow and "parson" the day before or after; money already spent is in the past.
+    if (name === "create_expense" || name === "create_income") {
+      const back = /\bkal\b/i.test(text) ? -1 : /\bpars(?:on?|un)\b/i.test(text) ? -2 : null;
+      if (back && !/\b(?:aaj|today)\b/i.test(text)) args = { ...(args as object), date: addDaysIso(ctx.today, back) };
+    }
+
     if (isWriteTool(name)) {
       if (state.actions.length >= MAX_WRITES) return JSON.stringify({ error: "too many changes in one message" });
       const proposal = this.tools.toAction(ctx, name, args);
@@ -274,6 +287,11 @@ export class AgentService {
         return JSON.stringify({ error: proposal.error });
       }
       if (proposal.action.type === "note.create") fixLinkNote(proposal.action.payload, state.userTexts);
+      // The model sometimes works out the date itself; the user's words for that same day are what gets checked and used.
+      if (proposal.action.type === "item.update" && /^\d{4}-\d{2}-\d{2}$/.test(proposal.action.payload.changes.when ?? "")) {
+        const ch = proposal.action.payload.changes;
+        ch.when = wordsForDay(text, ch.when!, ctx.today) ?? ch.when;
+      }
       proposal.action = narrowToUser(proposal.action, state.userTexts);
       const problem = groundingProblem(proposal.action, state.userTexts, ctx.defaultCurrency);
       if (problem?.kind === "amount") {

@@ -6,9 +6,8 @@ import { todayInTimeZone } from "../../common/time";
 import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
 import { guardAmounts } from "../ai/amount-guard";
-import { AMOUNT, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
-import { dayFromWords } from "../../common/day-words";
-import { parsePeriodPhrase } from "../../common/period";
+import { AMOUNT, ASK_PERIOD, ASK_WHEN, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
+import { rangeFromWords } from "../../common/period";
 import { parseSaveFollowUp } from "../documents/document-name";
 import { cleanFilename, DocumentsService } from "../documents/documents.service";
 import { AnalyticsService } from "../finance/analytics.service";
@@ -20,6 +19,7 @@ import { TasksService } from "../organizer/tasks.service";
 import { resolveDateExpression } from "../organizer/date-expression";
 import { AgentFailedError, AgentService, CLAIMS_CHANGE as AGENT_CLAIMS, endsWithQuestion, SERVER_RESULT, type AgentTurn } from "./agent.service";
 import { asksForAll, saidByUser } from "./grounding";
+import { SearchService } from "../search/search.service";
 import { AgentToolsService } from "./agent-tools";
 import { ChangeService, type ChangeAction, type ChangeUndo } from "./changes.service";
 import { amountQuestion, asBareText, isServerQuestion, parseBareList, parseItemAmounts, parseTextChoice, pricedList, textQuestion, type BareText, type PricedItem, type TextChoice } from "./text-choice";
@@ -63,7 +63,7 @@ interface Target {
 
 /** A list the user was asked to pick from ("which one?") or to confirm ("delete these 5?"). */
 interface ChoicePayload {
-  action: ChangeAction;
+  action: ChangeAction | Extract<IntentAction, { type: "document.send" }>;
   ids: string[];
   /** What was asked, when nothing else records it, so a retried job asks the same again. */
   question?: string;
@@ -78,7 +78,7 @@ interface TextPayload {
 }
 
 interface Entity {
-  kind: "transaction" | "note" | "task" | "reminder";
+  kind: "transaction" | "note" | "task" | "reminder" | "document";
   id: string;
   /** For transactions: expense or income. */
   txType?: "expense" | "income";
@@ -144,10 +144,17 @@ export function parseBulkDelete(text: string, today: string): ItemMatch | null {
   const noun = m[1]!.toLowerCase();
   const kind = noun === "todo" ? "task" : noun === "doc" ? "document" : (noun as ItemMatch["kind"]);
   const period = m[2]?.replace(/^(?:(?:i\s+)?(?:added|saved|made|created)\s+)?(?:from|in|on|of|for|during)?\s*/i, "").trim() || null;
-  if (period && !parsePeriodPhrase(period) && !dayFromWords(period, today, "past")) return null;
+  if (period && !rangeFromWords(period, today)) return null;
   return { kind, query: "", period, all: true };
 }
 
+/** "delete all expenses except today": what to leave out can't be checked, so nothing is deleted. */
+const DELETE_EXCEPT = /^(?:please\s+)?(?:delete|remove|clear|erase)\s+(?:all|every|everything)\b.*\b(?:except|excluding|other than|apart from|but not|but)\b/i;
+const UNDO = /^(?:please\s+)?undo(?:\s+(?:that|it|this|please|(?:the\s+)?last(?:\s+(?:one|change|action))?))*[.!]?$/i;
+/** "send me my ID card". Only used when a saved document has that name. */
+const SEND = /^(?:(?:please|can you|could you)\s+)*send\s+(?:me\s+)?(?:(?:my|the|a copy of)\s+)*(.+?)(?:\s+please)?[.!?]*$/i;
+/** Something in a reminder that may be a time the fixed command could not read, so the agent should look at it. */
+const TIME_HINT = /\d|\b(?:today|tonight|tomorrow|morning|afternoon|evening|night|noon|midnight|hour|minute|day|week|month|year|every|each|daily|weekly|monthly|yearly|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?\b/i;
 const ONE_DELETE = /^(?:please\s+)?(?:can you\s+)?(?:delete|remove|erase)\s+(.+?)(?:\s+from\s+(?:my\s+|the\s+)?(expense|income|note|task|todo|reminder|document|doc)s?)?(?:\s+please)?[.!?]?$/i;
 const KIND_WORD = /^(.*?)\s*\b(expense|income|note|task|todo|reminder|document|doc)\b$/i;
 /** Words that need the conversation, a part of a record, or a second request to be understood: the agent handles those. */
@@ -157,11 +164,14 @@ const NEEDS_CONTEXT = /\b(?:it|that|this|them|those|these|one|ones|last|latest|p
 export function parseDelete(text: string): { kind: ItemMatch["kind"] | null; query: string } | null {
   const m = text.trim().match(ONE_DELETE);
   if (!m || text.includes("\n") || looksCompound(text)) return null;
+  const called = m[1]!.match(/^(?:the\s+|my\s+)?(expense|income|note|task|todo|reminder|document|doc)\s+(?:called|named|titled)\s+(.+)$/i);
+  if (called && !m[2]) return parseDelete(`delete ${called[2]!} from ${called[1]!}`);
   const tail = m[1]!.match(KIND_WORD);
   const noun = (m[2] ?? tail?.[2])?.toLowerCase();
   const kind = noun === "todo" ? "task" : noun === "doc" ? "document" : ((noun as ItemMatch["kind"] | undefined) ?? null);
   const query = (m[2] ? m[1]! : tail ? tail[1]! : m[1]!).replace(/^(?:the|my|an?)(?:\s+|$)/i, "").replace(/[*_“”"]/g, "").trim();
-  return query.length < 2 || query.length > 200 || NEEDS_CONTEXT.test(query) ? null : { kind, query };
+  // "delete photo" may name a document titled "Photo"; it is only offered, and without one the agent takes over.
+  return query.length < 2 || query.length > 200 || (NEEDS_CONTEXT.test(query) && !/^photo$/i.test(query)) ? null : { kind, query };
 }
 
 const MAX_FILES_PER_REPLY = 3;
@@ -208,9 +218,21 @@ export class OrchestratorService {
     private readonly agentTools: AgentToolsService,
     private readonly documents: DocumentsService,
     private readonly changes: ChangeService,
+    private readonly searcher: SearchService,
   ) {}
 
+  /** A request that can't be carried out is answered, not retried: a retry fails the same way and holds up the user's next messages. */
   async handle(input: OrchestrationInput): Promise<OrchestrationResult> {
+    try {
+      return await this.route(input);
+    } catch (err) {
+      if (!(err instanceof HttpException) || err.getStatus() >= 500) throw err;
+      this.log.warn(`message refused: ${this.reasonOf(err)}`);
+      return { status: "failed", error: "refused", reply: `I couldn't do that: ${this.reasonOf(err)}` };
+    }
+  }
+
+  private async route(input: OrchestrationInput): Promise<OrchestrationResult> {
     const replay = await this.replayIfHandled(input);
     if (replay) return replay;
 
@@ -220,7 +242,7 @@ export class OrchestratorService {
     const user = (await this.pool.query<UserRow>("SELECT timezone, default_currency FROM users WHERE id = $1", [input.userId])).rows[0]!;
 
     // Changing something already saved. These act on a specific earlier message and never go through the router.
-    if (/^undo$/i.test(text)) return this.record(input, "undo", await this.undo(input));
+    if (UNDO.test(text)) return this.record(input, "undo", await this.undo(input));
     // The answer to "what should I do with this?". Before corrections: "it was 4500" is then the price being asked for.
     const waiting = await this.openText(input.userId);
     if (waiting) {
@@ -242,6 +264,8 @@ export class OrchestratorService {
       if (answer) {
         await this.closePending(choice.id, "confirmed");
         const ids = answer === "all" ? choice.payload.ids : [choice.payload.ids[answer - 1]!];
+        const { action } = choice.payload;
+        if (action.type === "document.send") return this.run(input, user, ids.slice(0, MAX_FILES_PER_REPLY).map((id) => ({ ...action, payload: { ...action.payload, ids: [id] } })), 1);
         return this.run(input, user, [{ ...choice.payload.action, payload: { ...choice.payload.action.payload, ids, all: ids.length > 1 } } as IntentAction], 1);
       }
       await this.closePending(choice.id, "cancelled"); // the user moved on
@@ -257,11 +281,19 @@ export class OrchestratorService {
     const bulk = parseBulkDelete(text, todayInTimeZone(user.timezone));
     if (bulk) return this.run(input, user, [{ type: "item.delete", payload: bulk }], 1);
 
+    if (DELETE_EXCEPT.test(text)) return this.done("I can't leave some out when deleting, so I haven't deleted anything. Tell me what to delete instead, for example \"delete all expenses from yesterday\".");
+
     // "delete the uber expense": a name that fits one kind of record needs no model to find it.
     const del = parseDelete(text);
     if (del) {
       const kind = await this.changes.kindNamed({ userId: input.userId, today: todayInTimeZone(user.timezone), timezone: user.timezone }, del.query, del.kind);
       if (kind) return this.run(input, user, [{ type: "item.delete", payload: { kind, query: del.query, all: false } }], 1);
+    }
+
+    // "send me my ID card", when a document is called that. Anything else may need the conversation.
+    const send = looksCompound(text) || text.includes("\n") ? null : text.match(SEND)?.[1];
+    if (send && send.length <= 200 && (await this.agentTools.findDocuments(input.userId, send, user.timezone)).some((d) => d.named || d.exact)) {
+      return this.run(input, user, [{ type: "document.send", payload: { query: send } }], 1);
     }
 
     // "save this link ..." or, after sending one, "save it as docs". A photo sent after the link is what "it" means instead.
@@ -276,7 +308,7 @@ export class OrchestratorService {
     const keep = parseSaveFollowUp(text);
     if (keep) {
       const saved = await this.savePhoto(input, keep.name);
-      if (saved) return this.record(input, "document.save", this.done(saved.text), { type: "document.save", payload: { title: keep.name } });
+      if (saved) return this.record(input, "document.save", this.done(saved.text), { type: "document.save", payload: { title: keep.name } }, saved.entityId);
     }
 
     const pending = await this.openPending(input.userId);
@@ -307,11 +339,14 @@ export class OrchestratorService {
     // goes to the tool-calling agent when a model is configured and the user's daily AI budget allows it.
     const byRules = routeByRules(routerInput);
     const unrecognised = byRules.actions.length === 1 && byRules.actions[0]!.type === "clarify" && byRules.actions[0]!.payload.question === HELP;
+    // The fixed command knew what was asked but not when; the agent reads more ways to say it.
+    const asked = byRules.actions[0]?.type === "clarify" ? byRules.actions[0].payload.question : null;
+    const needsWhen = asked === ASK_PERIOD || (asked === ASK_WHEN && TIME_HINT.test(text));
     if (unrecognised) {
       const list = parseBareList(text);
       if (list && !(await this.justAsked(input))) return this.askText(input, text, list);
     }
-    if (this.agent.enabled && routerInput.aiAllowed && (unrecognised || looksCompound(text))) return this.runAgent(input, user, routerInput);
+    if (this.agent.enabled && routerInput.aiAllowed && (unrecognised || needsWhen || looksCompound(text))) return this.runAgent(input, user, routerInput);
 
     let routed;
     try {
@@ -478,7 +513,7 @@ export class OrchestratorService {
         const name = choice.name ?? p.list.title ?? this.clip(p.list.items.join(", "), 40);
         const { document, created } = await this.documents.store(input.userId, Buffer.from(p.text, "utf8"), cleanFilename(name));
         const title = this.clip(document.title, 60);
-        return this.record(input, "document.save", this.done(created ? `Saved “${title}” to your documents.` : `That's already in your documents as “${title}”.`), { type: "document.save", payload: { title: document.title } });
+        return this.record(input, "document.save", this.done(created ? `Saved “${title}” to your documents.` : `That's already in your documents as “${title}”.`), { type: "document.save", payload: { title: document.title } }, created ? document.id : undefined);
       }
     }
   }
@@ -513,11 +548,11 @@ export class OrchestratorService {
   // ---------- undo and correction ----------
 
   /** Stores the outcome so a retried job replays the same reply instead of acting twice. */
-  private async record(input: OrchestrationInput, type: string, result: OrchestrationResult, payload: object = { type }): Promise<OrchestrationResult> {
+  private async record(input: OrchestrationInput, type: string, result: OrchestrationResult, payload: object = { type }, documentId?: string): Promise<OrchestrationResult> {
     await this.pool.query(
-      `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json, status, result_text)
-       VALUES ($1, $2, 0, $3, $4, 'done', $5) ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
-      [input.userId, input.inboundMessageId, type, JSON.stringify(payload), result.reply],
+      `INSERT INTO message_actions (user_id, inbound_message_id, seq, action_type, payload_json, status, result_text, entity_type, entity_id)
+       VALUES ($1, $2, 0, $3, $4, 'done', $5, $6, $7) ON CONFLICT (inbound_message_id, seq) DO NOTHING`,
+      [input.userId, input.inboundMessageId, type, JSON.stringify(payload), result.reply, documentId ? "document" : null, documentId ?? null],
     );
     return result;
   }
@@ -621,7 +656,7 @@ export class OrchestratorService {
   /** Records that message created and that still exist (not deleted, not cancelled). */
   private async liveEntities(userId: string, inboundId: string): Promise<Entity[]> {
     const fromActions = (kind: string) => `id IN (SELECT entity_id FROM message_actions WHERE inbound_message_id = $2 AND entity_type = '${kind}')`;
-    const [tx, notes, tasks, reminders] = await Promise.all([
+    const [tx, notes, tasks, reminders, documents] = await Promise.all([
       this.pool.query<{ id: string; type: "expense" | "income"; counterparty: string | null; amount_minor: string; currency: string }>(
         `SELECT id, type, counterparty, amount_minor, currency FROM transactions
           WHERE user_id = $1 AND deleted_at IS NULL AND (source_message_id = $2 OR ${fromActions("transaction")})`,
@@ -630,12 +665,15 @@ export class OrchestratorService {
       this.pool.query<{ id: string; content: string }>(`SELECT id, content FROM notes WHERE user_id = $1 AND deleted_at IS NULL AND ${fromActions("note")}`, [userId, inboundId]),
       this.pool.query<{ id: string; title: string }>(`SELECT id, title FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND ${fromActions("task")}`, [userId, inboundId]),
       this.pool.query<{ id: string; title: string }>(`SELECT id, title FROM reminders WHERE user_id = $1 AND status <> 'cancelled' AND ${fromActions("reminder")}`, [userId, inboundId]),
+      // Only documents that message saved, not ones it sent back or renamed.
+      this.pool.query<{ id: string; title: string }>(`SELECT id, coalesce(title, filename, 'Untitled') AS title FROM documents WHERE user_id = $1 AND deleted_at IS NULL AND id IN (SELECT entity_id FROM message_actions WHERE inbound_message_id = $2 AND entity_type = 'document' AND action_type = 'document.save')`, [userId, inboundId]),
     ]);
     return [
       ...tx.rows.map((r): Entity => ({ kind: "transaction", id: r.id, txType: r.type, label: `${r.type} ${r.counterparty ?? ""} ${formatMoney(Number(r.amount_minor), r.currency)}`.replace(/\s+/g, " ").trim() })),
       ...notes.rows.map((r): Entity => ({ kind: "note", id: r.id, label: `note "${this.clip(r.content, 40)}"` })),
       ...tasks.rows.map((r): Entity => ({ kind: "task", id: r.id, label: `task "${this.clip(r.title, 40)}"` })),
       ...reminders.rows.map((r): Entity => ({ kind: "reminder", id: r.id, label: `reminder "${this.clip(r.title, 40)}"` })),
+      ...documents.rows.map((r): Entity => ({ kind: "document", id: r.id, label: `document "${this.clip(r.title, 40)}"` })),
     ];
   }
 
@@ -692,6 +730,7 @@ export class OrchestratorService {
         if (e.kind === "transaction") await this.transactions.remove(input.userId, e.txType!, e.id);
         else if (e.kind === "note") await this.notes.remove(input.userId, e.id);
         else if (e.kind === "task") await this.tasks.remove(input.userId, e.id);
+        else if (e.kind === "document") await this.documents.remove(input.userId, e.id);
         else await this.reminders.cancel(input.userId, e.id);
         removed.push(e.label);
       } catch (err) {
@@ -860,8 +899,8 @@ export class OrchestratorService {
         };
       }
       case "expense.recategorize": {
-        const target = await this.agentTools.recentReceiptExpense(userId);
-        if (!target) return { text: "I don't see a receipt from the last 30 minutes to change. You can edit older expenses in the dashboard.", skipped: true };
+        const target = await this.agentTools.recentExpense(userId);
+        if (!target) return { text: "I don't see an expense from the last 30 minutes to change. You can edit older expenses in the dashboard.", skipped: true };
         const category = await this.categoryName(userId, "expense", action.payload.category);
         if (!category) throw new HttpException(`there's no expense category named "${this.clip(action.payload.category, 40)}"`, 422);
         const before = await this.transactions.getExpense(userId, target.id);
@@ -876,14 +915,21 @@ export class OrchestratorService {
         return { text: `Category set to ${category} for ${e.merchant ? this.clip(e.merchant, 40) : "the receipt"} · ${formatMoney(e.amount_minor, e.currency)}` };
       }
       case "document.send": {
-        const matches = await this.agentTools.findDocuments(userId, action.payload.query);
+        const picked = action.payload.ids?.[0];
+        if (picked) {
+          const d = (await this.pool.query<{ title: string }>("SELECT coalesce(title, filename, 'Untitled') AS title FROM documents WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [picked, userId])).rows[0];
+          return d ? { text: `Sending “${this.clip(d.title, 60)}”.`, entityType: "document", entityId: picked } : { text: "That document no longer exists.", skipped: true };
+        }
+        const matches = await this.agentTools.findDocuments(userId, action.payload.query, user.timezone);
         // One document whose name contains the user's words wins over looser matches (same type, words inside the file).
         const named = matches.filter((d) => d.named);
         const found = named.length === 1 ? named : matches;
         if (found.length === 0) return { text: `I couldn't find a saved document matching "${this.clip(action.payload.query, 40)}". Ask "what documents do I have?" to see them.`, skipped: true };
         if (found.length > 1) {
-          const list = found.slice(0, 5).map((d, i) => `${i + 1}. ${this.clip(d.title, 60)}`).join("\n");
-          return { text: `I found ${found.length > 5 ? "more than 5" : found.length} documents:\n${list}\nWhich one should I send? Reply with its name.`, skipped: true };
+          const shown = found.slice(0, 5);
+          const list = shown.map((d, i) => `${i + 1}. ${this.clip(d.title, 60)} · added ${d.added}`).join("\n");
+          await this.saveChoice(input, "pick_item", { action, ids: shown.map((d) => d.id) });
+          return { text: `I found ${found.length > 5 ? "more than 5" : found.length} documents:\n${list}\nWhich one should I send? Reply with its number.`, skipped: true };
         }
         return { text: `Sending “${this.clip(found[0]!.title, 60)}”.`, entityType: "document", entityId: found[0]!.id };
       }
@@ -932,12 +978,14 @@ export class OrchestratorService {
     return row && row.message_type === "text" ? linksIn(row.text ?? "") : [];
   }
 
-  private async savePhoto(input: OrchestrationInput, name: string | null): Promise<{ text: string; entityType: string; entityId: string } | null> {
+  private async savePhoto(input: OrchestrationInput, name: string | null): Promise<{ text: string; entityType?: string; entityId?: string } | null> {
     const res = await this.documents.storeRecentPhoto(input.userId, input.inboundMessageId, name, input.replyToProviderId ?? null);
     if (!res) return null;
     const title = this.clip(res.document.title, 60);
     const text = res.created ? `Saved “${title}” to your documents.` : `That photo is already in your documents as “${title}”.`;
-    return { text: res.loggedExpense ? `${text} I had also logged it as an expense; send "undo" to remove that.` : text, entityType: "document", entityId: res.document.id };
+    // "undo" removes what this message saved; when a receipt was also logged, the reply promises it removes that expense instead.
+    if (res.loggedExpense) return { text: `${text} I had also logged it as an expense; send "undo" to remove that.` };
+    return res.created ? { text, entityType: "document", entityId: res.document.id } : { text };
   }
 
   // ---------- read-only queries ----------
@@ -963,8 +1011,10 @@ export class OrchestratorService {
     if (op === "search") {
       const q = typeof params.q === "string" ? params.q.trim() : "";
       if (!q) return "What should I search for?";
-      const found = await this.notes.list(userId, { q, archived: "false", limit: 3 });
-      return found.items.length === 0 ? `No notes match "${q}".` : `Notes matching "${q}":\n${found.items.map((n) => `• ${this.clip(n.content, 80)}`).join("\n")}`;
+      const found = await this.searcher.search(userId, { q: q.replace(/^(?:(?:my|the|an?|for)\s+)+/i, "") || q, limit: 3 });
+      if (found.length === 0) return `Nothing saved matches "${q}".`;
+      const line = (r: (typeof found)[number]) => (r.type === "note" ? `Note: ${this.clip(r.snippet ?? r.title, 80)}` : `${r.type[0]!.toUpperCase()}${r.type.slice(1)}: ${this.clip(r.title, 80)}${(r.type === "expense" || r.type === "income") && r.snippet ? ` · ${r.snippet} · ${r.date}` : ""}`);
+      return `Matching "${q}":\n${found.map((r) => `• ${line(r)}`).join("\n")}`;
     }
     if (op === "list_transactions") {
       const page = await this.transactions.list(userId, "expense", { limit: 5 });

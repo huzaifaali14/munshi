@@ -17,10 +17,23 @@ function valid(y: number, m: number, d: number): string | null {
  * Without a year, "past" picks the most recent such day and "future" the next one. Null when the words are not one day.
  */
 export function dayFromWords(words: string, today: string, direction: "past" | "future"): string | null {
+  // "the 5th": this month's, or the nearest month in that direction which has it.
+  const nth = words.trim().match(/^(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)$/i);
+  if (nth) {
+    const at = Number(today.slice(0, 4)) * 12 + Number(today.slice(5, 7)) - 1;
+    for (let i = 0; i < 4; i++) {
+      const m = direction === "future" ? at + i : at - i;
+      const day = valid(Math.floor(m / 12), (m % 12) + 1, Number(nth[1]));
+      if (day && (direction === "future" ? day >= today : day <= today)) return day;
+    }
+    return null;
+  }
   const t = words.trim().toLowerCase().replace(/(\d)(st|nd|rd|th)\b/g, "$1").replace(/[,.]/g, " ").replace(/\s+/g, " ").replace(/^(?:on|of|the)\s+/, "");
   if (t === "today") return today;
   if (t === "yesterday") return addDaysIso(today, -1);
   if (t === "tomorrow") return addDaysIso(today, 1);
+  if (t === "day before yesterday") return addDaysIso(today, -2);
+  if (t === "day after tomorrow") return addDaysIso(today, 2);
   const ago = t.match(/^(\d{1,3}) days? ago$/);
   if (ago) return addDaysIso(today, -Number(ago[1]));
   const day = t.replace(/^(?:last|this|next) /, "");

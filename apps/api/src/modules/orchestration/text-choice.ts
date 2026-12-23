@@ -20,6 +20,8 @@ const MAX_PLAIN_WORDS = 4;
 /** A line that starts like this asks for something, so the message is a request and not a thing to keep. */
 const REQUEST =
   /^(?:please\s+|can you\s+|could you\s+|kindly\s+|and\s+|then\s+)*(?:delete|remove|clear|erase|show|list|send|get|give|find|search|change|rename|update|edit|move|set|mark|confirm|add|save|keep|store|note|task|todo|remind|record|log|create|make|spent|paid|received|earned|got|convert|undo|restore|bring|cancel|report|summary|tell|what|which|how|when|where|who|why|did|do|does|is|are|am|i|can|should)\b/i;
+/** "tasks for today", "my notes": asks to see saved records. With a colon it is a list's own heading. */
+const SHOWS = /^(?:(?:my|all|all my|the|open|pending)\s+)?(?:tasks|to-?dos|(?:to-?do|task) lists?|notes|reminders|expenses|documents|docs)\b(?!\s*[:\-])/i;
 const MONEY = /\b(?:spen[dt]|spending|paid|pay|bought|buy|cost|price|expenses?|income|salary|earned|received|purchased?|bill|rent|fee|rs|rupees?|dollars?)\b/i;
 const SMALL_TALK = /^(?:yes|yep|yeah|no|nope|ok(?:ay)?|sure|thanks?(?: you)?|thx|hi|hello|hey|salam|assalam\s?o?\s?alaikum|good (?:morning|evening|night|afternoon)|great|nice|cool|perfect|done|bye|hmm+)\b[\s!.]*$/i;
 
@@ -31,7 +33,7 @@ const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 /** Whether the message only states something, without a question, a command or small talk. */
 export function statesOnly(text: string): boolean {
   const t = text.trim();
-  return /\p{L}{2}/u.test(t) && !t.includes("?") && !t.split("\n").some((l) => SMALL_TALK.test(l.trim()) || REQUEST.test(l.trim().replace(MARKER, "")));
+  return /\p{L}{2}/u.test(t) && !t.includes("?") && !t.split("\n").some((l) => SMALL_TALK.test(l.trim()) || SHOWS.test(l.trim()) || REQUEST.test(l.trim().replace(MARKER, "")));
 }
 
 /** Whether an expense was read into a message that has neither an amount nor any talk of money. */
@@ -119,6 +121,7 @@ const TASKS = new RegExp(`^(?:4|four|${LEAD}(?:tasks?|to-?dos?|to-?do list))[.!)
 export function parseTextChoice(text: string): TextChoice | null {
   const t = text.trim().replace(/^(?:option|number)\s+/i, "");
   if (t.includes("\n") || t.includes("?")) return null;
+  if (/^(?:my|all|all my)\s+(?:tasks|to-?dos|notes|expenses|documents|docs)[.!]?$/i.test(t)) return null; // asks to see them
   if (IGNORE.test(t)) return { kind: "ignore" };
   if (UNCLEAR.test(t)) return { kind: "unclear" };
   if (EXPENSE.test(t)) return { kind: "expense" };

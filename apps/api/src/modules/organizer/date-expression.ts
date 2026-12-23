@@ -1,3 +1,4 @@
+import { dayFromWords } from "../../common/day-words";
 import { localToInstant, zonedParts } from "../../common/time";
 
 export type DateResolution =
@@ -12,6 +13,13 @@ const WEEKDAYS: Record<string, number> = {
 
 const DEFAULT_HOUR = 9;
 const TONIGHT_HOUR = 20;
+const PART_HOUR: Record<string, number> = { morning: DEFAULT_HOUR, afternoon: 14, evening: 18, night: TONIGHT_HOUR };
+const MONTH = String.raw`(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)`;
+/** "28 december", "jan 5th 2027", "28/12", "2026-12-28". A number followed by ":" or am/pm is a time, not a day or year. */
+const NOT_TIME = String.raw`(?!\d|:|\s*(?:am|pm|a\.m|p\.m))`;
+const CALENDAR_DAY = new RegExp(
+  String.raw`\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}(?:st|nd|rd|th)?(?: of)? ${MONTH}\b(?:,? 20\d\d${NOT_TIME})?|${MONTH} \d{1,2}(?:st|nd|rd|th)?${NOT_TIME}(?:,? 20\d\d${NOT_TIME})?|\d{1,2}(?:st|nd|rd|th)\b)`,
+);
 
 interface Clock {
   hour: number;
@@ -52,6 +60,7 @@ const addDays = (y: number, m: number, d: number, n: number) => {
 export function resolveDateExpression(expression: string, nowMs: number, timeZone: string): DateResolution {
   const text = expression.trim().toLowerCase().replace(/\s+/g, " ");
   if (!text) return { kind: "invalid" };
+  if (/^next (?:week|month|year)$/.test(text)) return { kind: "ambiguous", reason: `"${text}" could be any day of it.` };
 
   // Explicit ISO date/time.
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[t ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?(z|[+-]\d{2}:?\d{2})?$/);
@@ -68,7 +77,8 @@ export function resolveDateExpression(expression: string, nowMs: number, timeZon
   }
 
   // Relative offsets.
-  const rel = text.match(/^in (\d{1,4}) ?(minutes?|mins?|hours?|hrs?|days?|weeks?)$/);
+  if (/^(?:in|after) half an hour$/.test(text)) return { kind: "resolved", instant: nowMs + 30 * 60_000 };
+  const rel = text.replace(/^(in|after) an? /, "$1 1 ").match(/^(?:in|after) (\d{1,4}) ?(minutes?|mins?|hours?|hrs?|days?|weeks?)$/);
   if (rel) {
     const n = Number(rel[1]);
     const unit = rel[2]!;
@@ -92,7 +102,22 @@ export function resolveDateExpression(expression: string, nowMs: number, timeZon
     remainder = remainder.replace(new RegExp(`\\b${w}\\b`), " ").trim();
   };
 
-  if (words.includes("tomorrow")) {
+  const written = text.match(CALENDAR_DAY)?.[0];
+  if (written) {
+    const today = `${now.year}-${String(now.month).padStart(2, "0")}-${String(now.day).padStart(2, "0")}`;
+    const day = dayFromWords(written.replace(" of ", " "), today, "future");
+    if (!day) return { kind: "invalid" };
+    dayOffset = Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000);
+    remainder = remainder.replace(written, " ").trim();
+    const said = words.find((w) => w in WEEKDAYS);
+    if (said) {
+      if (WEEKDAYS[said] !== new Date(`${day}T00:00:00Z`).getUTCDay()) return { kind: "ambiguous", reason: `${written} is not a ${said}.` };
+      take(said);
+    }
+  } else if (/\bday after tomorrow\b/.test(text)) {
+    dayOffset = 2;
+    remainder = remainder.replace(/\b(?:the )?day after tomorrow\b/, " ").trim();
+  } else if (words.includes("tomorrow")) {
     dayOffset = 1;
     take("tomorrow");
   } else if (words.includes("tonight")) {
@@ -114,7 +139,21 @@ export function resolveDateExpression(expression: string, nowMs: number, timeZon
     }
   }
 
-  const clock = parseTime(remainder.replace(/\b(on|at|this|the)\b/g, " ").replace(/\s+/g, " ").trim());
+  remainder = remainder.replace(/,/g, " ").replace(/\b(?:on|at|this|the|in|by|o'?clock)\b/g, " ").replace(/\s+/g, " ").trim();
+  // "tomorrow morning" has a usual hour; "5 in the evening" says which half of the day.
+  const part = remainder.match(/\b(morning|afternoon|evening|night)\b/)?.[1];
+  if (part) {
+    if (dayOffset === null) dayOffset = 0;
+    defaultHour = PART_HOUR[part]!;
+    remainder = remainder.replace(new RegExp(`\\b${part}\\b`), " ").replace(/\s+/g, " ").trim();
+    const hour = remainder.match(/^(\d{1,2})(:\d{2})?$/);
+    if (hour && Number(hour[1]) >= 1 && Number(hour[1]) <= 11) remainder += part === "morning" ? " am" : " pm";
+  }
+
+  const clock = parseTime(remainder);
+  // Words we did not understand mean we cannot be sure what was meant: "spent 20 on tea" is not a time.
+  const leftover = (clock ? remainder.replace(/(?:^|\s)\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?(?=\s|$)|\bnoon\b/, "") : remainder).trim();
+  if (leftover) return { kind: "invalid" };
   if (clock === "invalid") return { kind: "invalid" };
   if (clock === "ambiguous") return { kind: "ambiguous", reason: "is that AM or PM?" };
 
@@ -124,10 +163,6 @@ export function resolveDateExpression(expression: string, nowMs: number, timeZon
     const instant = localToInstant({ year: now.year, month: now.month, day: now.day, ...clock }, timeZone);
     return instant > nowMs ? { kind: "resolved", instant } : { kind: "ambiguous", reason: "that time has already passed today; did you mean tomorrow?" };
   }
-
-  // Leftover words we did not understand mean we cannot be sure what was meant.
-  const leftover = clock ? remainder.replace(/(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|noon/g, "").trim() : remainder.trim();
-  if (leftover) return { kind: "invalid" };
 
   const date = addDays(now.year, now.month, now.day, dayOffset);
   const when = clock ?? { hour: defaultHour, minute: 0 };

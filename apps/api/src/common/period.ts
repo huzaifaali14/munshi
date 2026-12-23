@@ -1,3 +1,4 @@
+import { dayFromWords } from "./day-words";
 import { monthBounds } from "./time";
 
 export const PERIODS = ["today", "yesterday", "this_week", "last_week", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "last_year", "all_time"] as const;
@@ -87,6 +88,39 @@ const PHRASES: Array<[RegExp, Period]> = [
   [/\byesterday\b/i, "yesterday"],
   [/\btoday\b/i, "today"],
 ];
+
+const MONTH_WORD = /^(?:(?:month of|this|last)\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:,?\s+(\d{4}))?$/i;
+
+/** "november" (the latest one that has begun) or "nov 2025". */
+function monthFromWords(words: string, today: string): DateRange | null {
+  const m = words.match(MONTH_WORD);
+  if (!m) return null;
+  const month = MONTHS.findIndex((x) => x.toLowerCase() === m[1]!.slice(0, 3).toLowerCase()) + 1;
+  const now = Number(today.slice(0, 4));
+  const year = m[2] ? Number(m[2]) : month > Number(today.slice(5, 7)) ? now - 1 : now;
+  const b = monthBounds(`${year}-${String(month).padStart(2, "0")}-01`);
+  return { ...b, label: `${MONTHS[month - 1]} ${year} (${span(b.from, b.to)})` };
+}
+
+/** The named period when these words are nothing else, so "last week at kfc" is not read as all of last week. */
+export function exactPeriod(words: string): Period | null {
+  const t = words.trim().replace(/[?.!]+$/, "").replace(/\s+please$/i, "").replace(/^(?:(?:for|of|in|from|during|on|the)\s+)+/i, "").trim();
+  const period = parsePeriodPhrase(t);
+  if (!period) return null;
+  const rest = period === "last_week" ? t.replace(/\blast\s+week\b/i, "") : t.replace(PHRASES.find(([re]) => re.test(t))![0], "");
+  return /^(?:\s|\b(?:the|so far|till|until|now|up to|of)\b)*$/i.test(rest) ? period : null;
+}
+
+/** The days meant by words that say only when: "last week", "november", "3 dec". Null when they say anything more. */
+export function rangeFromWords(words: string, today: string): { from: string; to: string } | null {
+  const period = exactPeriod(words);
+  if (period) return resolvePeriod(period, today);
+  const t = words.trim().replace(/[?.!]+$/, "").replace(/^(?:(?:for|of|in|from|during|on|the)\s+)+/i, "");
+  const month = monthFromWords(t, today);
+  if (month) return month;
+  const day = dayFromWords(t, today, "past");
+  return day ? { from: day, to: day } : null;
+}
 
 /** Finds a period phrase such as "last month" in free text. "last week" means the previous calendar week. */
 export function parsePeriodPhrase(text: string): Period | null {

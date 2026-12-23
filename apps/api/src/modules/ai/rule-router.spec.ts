@@ -46,6 +46,30 @@ describe("routeByRules", () => {
     assert.equal(only("remind me in 2 hours to stretch").type, "reminder.create");
   });
 
+  it("leaves lists of tasks to the agent", () => {
+    for (const t of ["tasks", "todos", "todo list", "tasks for today", "task list", "summary of my notes"]) assert.equal(route(t).needs_clarification, true, t);
+    assert.equal(only("task buy milk").type, "task.create");
+    assert.deepEqual(only("task: buy nails tomorrow"), { type: "task.create", payload: { title: "buy nails", due_expression: "tomorrow" } });
+    assert.deepEqual(only("task read chapter 5"), { type: "task.create", payload: { title: "read chapter 5" } });
+  });
+
+  it("finds the time in a reminder wherever it is", () => {
+    const r = (t: string) => (only(t) as { payload: { title?: string; date_expression?: string; recurrence_rule?: string } }).payload;
+    assert.deepEqual(r("remind me on 28 december at 5pm to call the dentist"), { title: "call the dentist", date_expression: "on 28 december at 5pm", recurrence_rule: null });
+    assert.deepEqual(r("remind me to buy milk at imtiaz tomorrow 6pm"), { title: "buy milk at imtiaz", date_expression: "tomorrow 6pm", recurrence_rule: null });
+    assert.deepEqual(r("remind me to buy 2 eggs tomorrow"), { title: "buy 2 eggs", date_expression: "tomorrow", recurrence_rule: null });
+    assert.deepEqual(r("remind me every monday 9am to send invoices"), { title: "send invoices", date_expression: "monday 9am", recurrence_rule: "FREQ=WEEKLY" });
+  });
+
+  it("does not take a count for an amount of money", () => {
+    for (const t of ["got 2 new shirts for 3000", "spent 3 hours cleaning", "paid 2 bills for 3000"]) assert.equal(route(t).needs_clarification, true, t);
+  });
+
+  it("answers only for the period asked", () => {
+    assert.deepEqual(only("summary last month"), { type: "query", payload: { operation: "summary", params: { period: "last_month" } } });
+    for (const t of ["biggest expense last month on food", "biggest expense in november"]) assert.equal(route(t).needs_clarification, true, t);
+  });
+
   it("asks when a reminder has no time", () => {
     const r = route("remind me to call mom");
     assert.equal(r.needs_clarification, true);

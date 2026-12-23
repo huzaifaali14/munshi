@@ -8,6 +8,7 @@ import { PERIODS, resolvePeriod } from "../../common/period";
 import { addDaysIso, nearestWeekday, WEEKDAYS, weekdayOf, type Weekday } from "../../common/time";
 import type { ToolSpec } from "../ai/agent-chat";
 import { currencyOf } from "../ai/rule-router";
+import { fillerName, splitListLine } from "./changes.service";
 import { AnalyticsService, AWAITING_REVIEW, merchantNames } from "../finance/analytics.service";
 import { SearchService } from "../search/search.service";
 
@@ -156,7 +157,7 @@ export const WRITE_TOOLS: ToolSpec[] = [
   },
   {
     name: "set_receipt_category",
-    description: "Only for the expense saved from the receipt photo the user just sent (\"put this under travel\"). To change the category of an expense the user names (\"move cafe flo to food\"), use update_item with changes.category instead. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
+    description: "Only for the expense the user just saved, from a receipt photo or typed (\"put this under travel\"). To change the category of an expense the user names (\"move cafe flo to food\"), use update_item with changes.category instead. Only when the user's own message names the category. The server finds the expense; it must be one of the expense categories.",
     parameters: obj({ category: { type: "string" } }, ["category"]),
   },
   {
@@ -192,7 +193,7 @@ const CHANGES_PROP = {
     name: { type: "string", description: "New title, merchant or source." },
     amount: { type: "string", description: "New amount exactly as the user wrote it." },
     currency: { type: "string" },
-    when: { type: "string", description: "New date or time in the user's words: an expense's date, a task's due date, a reminder's time, a document's expiry (\"none\" to clear it)." },
+    when: { type: "string", description: "New date or time in the user's words, relative ones too (\"3 days ago\", \"yesterday\"): an expense's date, a task's due date, a reminder's time, a document's expiry (\"none\" to clear it)." },
     category: { type: "string", description: "One of the user's categories." },
     content: { type: "string", description: "A note's whole new text, replacing the old text. Only when the user gives the full new text." },
     append: { type: "string", description: "Notes: text to add to the end, keeping the rest (\"add X to my diet note\")." },
@@ -305,22 +306,23 @@ export class AgentToolsService {
   ) {}
 
   async executeRead(ctx: ToolContext, name: string, rawArgs: unknown): Promise<ReadResult> {
+    // Awaited here, so arguments the model got wrong go back to it as an error instead of failing the whole message.
     try {
       switch (name) {
         case "list_notes":
-          return this.listNotes(ctx, rawArgs);
+          return await this.listNotes(ctx, rawArgs);
         case "list_tasks":
-          return this.listTasks(ctx, rawArgs);
+          return await this.listTasks(ctx, rawArgs);
         case "list_reminders":
-          return this.listReminders(ctx, rawArgs);
+          return await this.listReminders(ctx, rawArgs);
         case "list_transactions":
-          return this.listTransactions(ctx, rawArgs);
+          return await this.listTransactions(ctx, rawArgs);
         case "list_documents":
-          return this.listDocuments(ctx, rawArgs);
+          return await this.listDocuments(ctx, rawArgs);
         case "search_everything":
-          return this.searchEverything(ctx, rawArgs);
+          return await this.searchEverything(ctx, rawArgs);
         case "get_recent_attachment":
-          return this.recentAttachment(ctx);
+          return await this.recentAttachment(ctx);
         case "spending_analytics": {
           const a = z.object({ operation: z.string(), params: z.record(z.unknown()).default({}) }).parse(rawArgs);
           const day = z.enum(WEEKDAYS).safeParse(a.params.weekday);
@@ -557,37 +559,46 @@ export class AgentToolsService {
    * Documents matching the user's words, best first: a title/filename containing the words, then full-text matches
    * (title, filename, text read from the file), then documents of the type the words name ("ID card" -> id).
    */
-  async findDocuments(userId: string, query: string): Promise<Array<{ id: string; title: string; named: boolean }>> {
+  async findDocuments(userId: string, query: string, timezone: string): Promise<Array<{ id: string; title: string; named: boolean; exact: boolean; added: string }>> {
+    // A line copied from our own list: "Photo (ID) - Added on 2026-12-23".
+    const line = splitListLine(query);
+    const whole = fillerName(line.name) ?? "";
     // Filler words are dropped; a request with nothing left ("send my documents") matches every document.
-    const words = query.toLowerCase().replace(/\b(?:my|the|a|an|all|of|documents?|docs?|files?|copy|copies|photos?|pictures?|pics?|images?)\b/g, " ").replace(/\s+/g, " ").trim();
-    return withUserScope(this.pool, userId, async (c) =>
+    const words = line.name.toLowerCase().replace(/\b(?:my|the|a|an|all|of|documents?|docs?|files?|copy|copies|photos?|pictures?|pics?|images?)\b/g, " ").replace(/\s+/g, " ").trim();
+    const rows = await withUserScope(this.pool, userId, async (c) =>
       (
-        await c.query<{ id: string; title: string; named: boolean }>(
-          `SELECT id, coalesce(title, filename, 'Untitled') AS title,
+        await c.query<{ id: string; title: string; named: boolean; exact: boolean; added: string }>(
+          `SELECT id, coalesce(title, filename, 'Untitled') AS title, to_char(created_at AT TIME ZONE $5, 'YYYY-MM-DD') AS added,
+                  (lower(coalesce(title, filename, '')) = $4) AS exact,
                   ($2 <> '' AND coalesce(title, '') || ' ' || coalesce(filename, '') ILIKE '%' || $2 || '%') AS named
              FROM documents
             WHERE user_id = $1 AND deleted_at IS NULL AND status = 'ready'
               AND ($2 = '' OR coalesce(title, '') || ' ' || coalesce(filename, '') ILIKE '%' || $2 || '%'
                    OR search @@ websearch_to_tsquery('english', $2)
                    OR ($3::text IS NOT NULL AND document_type = $3))
-            ORDER BY named DESC, (search @@ websearch_to_tsquery('english', $2)) DESC, created_at DESC
+            ORDER BY exact DESC, named DESC, (search @@ websearch_to_tsquery('english', $2)) DESC, created_at DESC
             LIMIT 6`,
-          [userId, words, documentTypeOf(words)],
+          [userId, words, documentTypeOf(words), whole, timezone],
         )
       ).rows,
     );
+    // The document called exactly that wins, then one added on the day the copied line gives.
+    const exact = rows.filter((r) => r.exact);
+    const best = exact.length ? exact : rows;
+    const sameDay = line.day ? best.filter((r) => r.added === line.day) : [];
+    return sameDay.length ? sameDay : best;
   }
 
-  /** The expense created from the user's latest receipt photo, if that photo arrived recently and saved one. */
-  async recentReceiptExpense(userId: string): Promise<{ id: string; version: number } | null> {
+  /** The expense the user saved last from chat, typed or from a receipt photo, in the past half hour. */
+  async recentExpense(userId: string): Promise<{ id: string; version: number } | null> {
     const row = await withUserScope(this.pool, userId, async (c) =>
       (
         await c.query<{ id: string; version: number }>(
-          `SELECT t.id, t.version FROM receipts r
-             JOIN inbound_messages m ON m.id = r.inbound_message_id
-             JOIN transactions t ON t.id = r.transaction_id AND t.deleted_at IS NULL
-            WHERE r.user_id = $1 AND m.received_at > now() - make_interval(mins => $2)
-            ORDER BY m.seq DESC LIMIT 1`,
+          `SELECT t.id, t.version FROM transactions t
+            WHERE t.user_id = $1 AND t.type = 'expense' AND t.deleted_at IS NULL AND t.created_at > now() - make_interval(mins => $2)
+              AND (EXISTS (SELECT 1 FROM receipts r WHERE r.transaction_id = t.id AND r.inbound_message_id IS NOT NULL)
+                   OR EXISTS (SELECT 1 FROM message_actions a WHERE a.entity_id = t.id AND a.action_type = 'expense.create'))
+            ORDER BY t.created_at DESC LIMIT 1`,
           [userId, RECENT_ATTACHMENT_MINUTES],
         )
       ).rows[0],

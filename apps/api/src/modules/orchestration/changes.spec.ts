@@ -31,6 +31,7 @@ describe("fillerName", () => {
     assert.deepEqual(nameWords(splitListLine("Photo (ID)").name), []);
     assert.equal(fillerName(splitListLine("Photo (ID)").name), "photo");
     assert.equal(fillerName("the Photo"), "photo");
+    assert.equal(fillerName("called Note"), "note");
     assert.equal(fillerName("my"), null);
     assert.equal(fillerName(""), null);
   });
@@ -88,6 +89,14 @@ describe("delete commands read in code", () => {
     assert.deepEqual(parseDelete("Delete Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04"), { kind: null, query: "Bashir Sons Pharmacy Receipt (Invoice) - Added on 2026-12-04" });
     assert.deepEqual(parseDelete("remove tile bill from documents"), { kind: "document", query: "tile bill" });
   });
+  it("reads a name after its kind", () => {
+    assert.deepEqual(parseDelete("delete note called Note"), { kind: "note", query: "Note" });
+  });
+  it("gives the model its wrong arguments back instead of failing the message", async () => {
+    const tools = new AgentToolsService(null as never, null as never, null as never);
+    const out = await tools.executeRead({ userId: "u", timezone: "Asia/Karachi", today: "2026-12-07", defaultCurrency: "PKR" }, "list_tasks", { period: "tomorrow" });
+    assert.match(out.content, /invalid arguments/);
+  });
   it("leaves anything that needs the conversation to the agent", () => {
     for (const t of ["delete it", "delete the last expense", "delete tea and remind me to buy more", "delete drink water from my dieting note", "delete eggs in my dieting note", "how do i delete a note", "delete the note"]) assert.equal(parseDelete(t), null, t);
   });
@@ -95,5 +104,8 @@ describe("delete commands read in code", () => {
     assert.deepEqual(parseBulkDelete("delete all expenses from today", "2026-12-14"), { kind: "expense", query: "", period: "today", all: true });
     assert.deepEqual(parseBulkDelete("delete all my notes", "2026-12-14"), { kind: "note", query: "", period: null, all: true });
     assert.equal(parseBulkDelete("delete all expenses at kfc", "2026-12-14"), null);
+    assert.equal(parseBulkDelete("delete all expenses except today", "2026-12-14"), null);
+    assert.equal(parseBulkDelete("delete all expenses from last week at kfc", "2026-12-14"), null);
+    assert.equal(parseBulkDelete("delete all expenses from november", "2026-12-14")?.period, "november");
   });
 });

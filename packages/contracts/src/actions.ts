@@ -48,6 +48,8 @@ export const recategorizeDraftSchema = z.object({
 /** Sends one of the user's saved documents back to them on WhatsApp. `query` is their words for it; the server picks the file. */
 export const documentSendDraftSchema = z.object({
   query: z.string().trim().min(1).max(200),
+  /** The document the user picked from a list. Set only by the server, never by the model. */
+  ids: z.array(z.string().uuid()).max(1).optional(),
 });
 
 export const documentDraftSchema = z.object({

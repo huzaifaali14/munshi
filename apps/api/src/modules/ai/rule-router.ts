@@ -1,4 +1,5 @@
-import { parsePeriodPhrase } from "../../common/period";
+import { exactPeriod } from "../../common/period";
+import { resolveDateExpression } from "../organizer/date-expression";
 import { dayFromWords } from "../../common/day-words";
 
 const DAY_WORDS = String.raw`(?:today|yesterday|day before yesterday|\d{1,2}\s+days?\s+ago|(?:last|this|on)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|on\s+\d{4}-\d{2}-\d{2}|on\s+\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}|on\s+[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?)`;
@@ -13,6 +14,12 @@ export function splitDay(rest: string, today: string): { rest: string; day: stri
   const day = dayFromWords(m[1]!.replace(/^on\s+/i, ""), today, "past");
   if (!day) return { rest, day: null };
   return { rest: rest.replace(m[0], " ").replace(/\s+/g, " ").trim(), day };
+}
+
+/** The words in a message that say this day ("3 days ago" for 2026-12-20), or null. */
+export function wordsForDay(text: string, day: string, today: string): string | null {
+  for (const m of text.matchAll(new RegExp(String.raw`(?<=^|\s)${DAY_WORDS}(?=\s|[.,!?]|$)`, "gi"))) if (dayFromWords(m[0].replace(/^on\s+/i, ""), today, "past") === day) return m[0].replace(/^on\s+/i, "");
+  return null;
 }
 
 /** "groceries at imtiaz" with a Groceries category -> category Groceries, merchant "imtiaz". */
@@ -54,9 +61,33 @@ export function currencyOf(word: string | undefined, fallback: string): string {
   return CURRENCY_WORDS[w] ?? w.toUpperCase();
 }
 
-const DATE_START = String.raw`(?:tomorrow|today|tonight|in\s+\d+\s+\w+|on\s+\w+|at\s+\S+|next\s+\w+|this\s+\w+|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d{2}-\d{2})`;
+export const ASK_WHEN = 'When should I remind you? For example: "remind me tomorrow 5pm to call Sam".';
+export const ASK_PERIOD = 'Which period? For example: "last month", "this year" or "last 30 days".';
+
+/** Whether these words are a day or time, even one that needs a question ("at 5": AM or PM?). A bare number is not. */
+const saysWhen = (words: string, timezone: string): boolean => !/^\d+$/.test(words.trim()) && resolveDateExpression(words, Date.now(), timezone).kind !== "invalid";
+
+/** Splits "call Sam tomorrow 5pm" or "tomorrow 5pm to call Sam" where the rest is a day or time and nothing else. */
+function splitWhen(body: string, timezone: string): { title: string; when: string } | null {
+  const words = body.split(/\s+/);
+  const title = body.match(/^(?:to|about|that)\s+/i);
+  if (title) {
+    for (let i = 2; i < words.length; i++) {
+      const when = words.slice(i).join(" ").replace(/[.!?]+$/, "");
+      if (saysWhen(when, timezone)) return { title: words.slice(1, i).join(" "), when };
+    }
+    return null;
+  }
+  for (let i = 1; i < words.length - 1; i++) {
+    if (!/^(?:to|about|that)$/i.test(words[i]!)) continue;
+    const when = words.slice(0, i).join(" ").replace(/,$/, "");
+    return saysWhen(when, timezone) ? { title: words.slice(i + 1).join(" "), when } : null;
+  }
+  return null;
+}
 
 const RECURRENCE: [RegExp, string][] = [
+  [/\bevery\s+(?=(?:mon|tues|wednes|thurs|fri|satur|sun)day\b)/i, "FREQ=WEEKLY"],
   [/\b(?:every\s+day|daily)\b/i, "FREQ=DAILY"],
   [/\b(?:every\s+week|weekly)\b/i, "FREQ=WEEKLY"],
   [/\b(?:every\s+month|monthly)\b/i, "FREQ=MONTHLY"],
@@ -81,7 +112,10 @@ export function routeByRules(input: RouterInput): RouterResult {
     return act({ type: "note.create", payload: { content: m[1]!.trim() } });
   }
 
-  if ((m = text.match(/^(?:task|todo)\s*[:\-]?\s*([\s\S]+)$/i))) {
+  if ((m = text.match(/^(?:task|todo)\s*[:\-]\s*([\s\S]+)$/i) ?? text.match(/^(?:task|todo)\s+(?!(?:lists?|for|due|today|tomorrow)\b)([\s\S]+)$/i))) {
+        // "task buy nails tomorrow": the day is when it is due. A time that needs a question stays part of the title.
+    const split = splitWhen(`to ${m[1]!.trim()}`, input.timezone);
+    if (split && resolveDateExpression(split.when, Date.now(), input.timezone).kind === "resolved") return act({ type: "task.create", payload: { title: split.title, due_expression: split.when } });
     return act({ type: "task.create", payload: { title: m[1]!.trim() } });
   }
 
@@ -95,17 +129,16 @@ export function routeByRules(input: RouterInput): RouterResult {
         break;
       }
     }
-    const form = (title: string, when: string): RouterResult =>
-      act({ type: "reminder.create", payload: { title: title.trim(), date_expression: when.trim(), recurrence_rule: rule } });
-
-    m = body.match(new RegExp(String.raw`^remind(?:\s+me)?\s+to\s+(.+?)\s+(${DATE_START}.*)$`, "i"));
-    if (m) return form(m[1]!, m[2]!);
-    m = body.match(new RegExp(String.raw`^remind(?:\s+me)?\s+(${DATE_START}.*?)\s+to\s+(.+)$`, "i"));
-    if (m) return form(m[2]!, m[1]!);
-    return clarify('When should I remind you? For example: "remind me tomorrow 5pm to call Sam".');
+    const split = splitWhen(body.replace(/^remind(?:\s+me)?\s*/i, ""), input.timezone);
+    return split ? act({ type: "reminder.create", payload: { title: split.title, date_expression: split.when, recurrence_rule: rule } }) : clarify(ASK_WHEN);
   }
 
-  const money = (re: RegExp) => text.match(re);
+  // "got 2 shirts for 3000", "spent 3 hours cleaning": the number after the verb counts something else than money.
+  const countsThings = (rest: string) => /\b(?:for|cost|costing)\s+(?:rs\.?\s*)?\d/i.test(rest) || /^(?:hours?|hrs?|minutes?|mins?|days?|weeks?|months?|years?)\b/i.test(rest);
+  const money = (re: RegExp) => {
+    const found = text.match(re);
+    return found && countsThings(found[4]!.trim()) ? null : found;
+  };
   if ((m = money(new RegExp(String.raw`^(?:spent|paid|expense)\s+(?:rs\.?\s*)?${AMOUNT}${CURRENCY}\s*(?:on|for|at)?\s*([\s\S]*)$`, "i")))) {
     const currency = currencyOf(m[3], input.defaultCurrency);
     const amount = toMinor(m[1]!, m[2], currency);
@@ -140,10 +173,10 @@ export function routeByRules(input: RouterInput): RouterResult {
   }
 
   // Questions about spending. A period phrase ("last month", "this year") is optional and defaults to this month.
-  const periodIn = (rest: string) => (rest.trim() ? parsePeriodPhrase(rest) : "this_month");
+  const periodIn = (rest: string) => (rest.trim() ? exactPeriod(rest) : "this_month");
   const ask = (operation: (typeof QUERY_OPERATIONS)[number], rest: string, extra: Record<string, unknown> = {}) => {
     const period = periodIn(rest);
-    return period ? act({ type: "query", payload: { operation, params: { period, ...extra } } }) : clarify('Which period? For example: "last month", "this year" or "last 30 days".');
+    return period ? act({ type: "query", payload: { operation, params: { period, ...extra } } }) : clarify(ASK_PERIOD);
   };
   if ((m = text.match(/^(?:report|statement)\b([\s\S]*)$/i))) return ask("report", m[1]!.replace(/^\s*(?:for|of)\b/i, ""));
   if ((m = text.match(/^(?:biggest|largest|highest|max(?:imum)?)\s+(expense|expenses|spend|spending|income)\b([\s\S]*)$/i))) {
@@ -161,7 +194,8 @@ export function routeByRules(input: RouterInput): RouterResult {
     return ask("stats", m[1]!.replace(/\b(?:expenses?|spending|spend|income)\b/gi, ""), { type: income ? "income" : "expense" });
   }
 
-  if (/^summary\b/i.test(text)) return act({ type: "query", payload: { operation: "summary", params: {} } });
+  if ((m = text.match(/^summary\b([\s\S]*)$/i)) && m[1]!.replace(/[?.!\s]/g, "")) return ask("summary", m[1]!);
+  if (m) return act({ type: "query", payload: { operation: "summary", params: {} } });
   if (/^(?:categories|spending by category)$/i.test(text)) return act({ type: "query", payload: { operation: "category_totals", params: {} } });
   if ((m = text.match(/^(?:search|find)\s+(.+)$/i))) return act({ type: "query", payload: { operation: "search", params: { q: m[1]!.trim() } } });
   if (/^(?:recent|last|latest)\s+expenses$/i.test(text)) return act({ type: "query", payload: { operation: "list_transactions", params: {} } });

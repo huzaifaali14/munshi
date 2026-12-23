@@ -235,4 +235,15 @@ r = send(B_WA, "yes"); check("yes renames it", bdocs() == "Mom id back,Mom Id fr
 send(B_WA, "undo"); r = send(B_WA, "rename my document to Passport")
 check("no name at all still asks which one", bdocs() == "Mom Id front,Photo" and "which document you mean" in r, f"{bdocs()} {r}")
 
+psql(f"INSERT INTO notes(user_id,title,content) VALUES ('{B_}','Note','abc')")
+r = send(B_WA, "delete note called Note")
+check("a name made of common words gets an answer and doesn't hold up later messages", "Note" in r, r)
+send(B_WA, "cancel"); send(B_WA, "spent 90 on parking"); before = spent()
+send(B_WA, LIST); send(B_WA, "2 Shopping"); r = send(B_WA, "undo")
+check("undo removes the document just saved, not the expense before it", "Shopping" not in bdocs() and spent() == before, f"{bdocs()} {spent()} {r}")
+send(B_WA, "save electricity meter", png(77)); saved = bdocs(); r = send(B_WA, "undo")
+check("undo removes a photo just saved as a document", "lectricity meter" in saved and "lectricity meter" not in bdocs() and spent() == before, f"{saved} -> {bdocs()} {r}")
+r = send(B_WA, "delete all expenses except today")
+check("delete all ... except is never read as only those", spent() == before and "haven't deleted" in r, f"{spent()} {r}")
+
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")

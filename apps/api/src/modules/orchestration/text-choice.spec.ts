@@ -6,6 +6,15 @@ import { asBareText, amountQuestion, copiesQuestion, isServerQuestion, notAboutM
 const LIST = "1. Bathroom tiles\n2. Cleaner\n3. soap\n4. medicine\n5. toothpaste";
 const items = ["Bathroom tiles", "Cleaner", "soap", "medicine", "toothpaste"];
 
+describe("asking to see records", () => {
+  it("is not something to keep, nor an answer to what to do with a list", () => {
+    for (const t of ["tasks for today", "my tasks", "todo list", "expenses this week"]) assert.equal(statesOnly(t), false, t);
+    assert.equal(parseTextChoice("my tasks"), null);
+    assert.deepEqual(parseTextChoice("add to my tasks"), { kind: "tasks" });
+    assert.deepEqual(parseBareList("Tasks:\n1. milk\n2. eggs")?.title, "Tasks");
+  });
+});
+
 describe("parseBareList", () => {
   it("reads a list sent on its own", () => {
     assert.deepEqual(parseBareList(LIST), { items, title: null });

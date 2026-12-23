@@ -5,7 +5,7 @@ import { PG_POOL } from "../../common/database/database.module";
 import { withUserScope } from "../../common/database/tx";
 import { closestNames } from "../../common/closest-name";
 import { dayFromWords } from "../../common/day-words";
-import { parsePeriodPhrase, resolvePeriod } from "../../common/period";
+import { parsePeriodPhrase, rangeFromWords, resolvePeriod } from "../../common/period";
 import { currencyOf } from "../ai/rule-router";
 import { DocumentsService } from "../documents/documents.service";
 import { TransactionsService } from "../finance/transactions.service";
@@ -99,7 +99,7 @@ export function nameWords(query: string): string[] {
  * Null when nothing is left to look for ("my", "").
  */
 export function fillerName(name: string): string | null {
-  return name.normalize("NFKC").toLowerCase().replace(/^(?:(?:my|the|an?)(?:\s+|$))+/, "").trim() || null;
+  return name.normalize("NFKC").toLowerCase().replace(/^(?:(?:my|the|an?|called|named|titled)(?:\s+|$))+/, "").trim() || null;
 }
 
 const clip = (text: string, max: number) => {
@@ -256,14 +256,23 @@ export class ChangeService {
 
   /** The kind of saved record this name belongs to, or null when none, or more than one kind, clearly has it. */
   async kindNamed(ctx: ChangeContext, query: string, only: ItemKind | null): Promise<ItemKind | null> {
-    const words = nameWords(splitListLine(query).name);
+    const name = splitListLine(query).name;
+    const words = nameWords(name);
+    const whole = words.length ? null : fillerName(name);
     const hits: ItemKind[] = [];
     for (const kind of only ? [only] : (Object.keys(NOUN) as ItemKind[])) {
-      const { found, near } = await this.find(ctx, { kind, query, all: false }, "live");
+      let match: { found: Found[]; near: boolean };
+      try {
+        match = await this.find(ctx, { kind, query, all: false }, "live");
+      } catch (err) {
+        if (err instanceof ChangeRefused) continue; // no such record of this kind
+        throw err;
+      }
+      const { found, near } = match;
       // Without a kind from the user, a note that merely mentions the words somewhere in its text is not what they named.
-      const named = only ? found : found.filter((f) => words.every((w) => f.label.toLowerCase().includes(w)));
+      const named = only ? found : found.filter((f) => (whole ? f.label.toLowerCase().split(" · ")[0] === whole : true) && words.every((w) => f.label.toLowerCase().includes(w)));
       // When they said the kind, a near match is worth offering too ("did you mean").
-      if (named.length && (only || !near)) hits.push(kind);
+      if (named.length && (only || whole || !near)) hits.push(kind);
     }
     return hits.length === 1 ? hits[0]! : null;
   }
@@ -368,11 +377,12 @@ export class ChangeService {
   private range(said: string, today: string): { from: string; to: string } {
     // "added on 2026-12-08", "from last week": the lead words say nothing about which days.
     const words = said.replace(/^\s*(?:(?:added|saved|created|uploaded|dated|made|spent|paid)\s+)?(?:on|from|in|during|of)?\s*/i, "").trim() || said;
-    const period = parsePeriodPhrase(words);
-    if (period) return resolvePeriod(period, today);
-    const day = dayFromWords(words, today, "past");
-    if (!day) throw new ChangeRefused(`I couldn't tell which day "${clip(words, 30)}" is`);
-    return { from: day, to: day };
+    const exact = rangeFromWords(words, today);
+    if (exact) return exact;
+    // "earlier this week" is close enough; "except today" or "before last week" means other days than it names.
+    const period = /\b(?:except|but|not|before|after|since|until|excluding|older|other)\b/i.test(words) ? null : parsePeriodPhrase(words);
+    if (!period) throw new ChangeRefused(`I couldn't tell which day "${clip(words, 30)}" is`);
+    return resolvePeriod(period, today);
   }
 
   // ---------- acting ----------
