@@ -94,6 +94,14 @@ export function nameWords(query: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * The whole name, for a record called only by a word that nameWords drops: a photo saved without a name is titled "Photo".
+ * Null when nothing is left to look for ("my", "").
+ */
+export function fillerName(name: string): string | null {
+  return name.normalize("NFKC").toLowerCase().replace(/^(?:(?:my|the|an?)(?:\s+|$))+/, "").trim() || null;
+}
+
 const clip = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
@@ -220,6 +228,10 @@ export class ChangeService {
     const line = splitListLine(m.query);
     const words = nameWords(line.name);
     if (words.length === 0 && !m.all && !(state === "review" && !m.query) && !m.amount && !m.period && !line.day) {
+      const name = fillerName(line.name);
+      const named = name ? (await this.search(ctx, m, state, { words: [name], exactName: name, range: null, addedOn: null, need: 1 })).filter((r) => r.exact.trim().toLowerCase() === name) : [];
+      // "the photo" may not mean the record named "Photo", so without the type our lists show, it is offered first.
+      if (named.length) return { found: named.map((r) => this.found(m.kind, r)), near: !line.type };
       throw new ChangeRefused(`tell me which ${NOUN[m.kind][0]} you mean, by its name`);
     }
     const range = m.period ? this.range(m.period, ctx.today) : null;

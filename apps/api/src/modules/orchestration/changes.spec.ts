@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { nameWords, splitListLine } from "./changes.service";
+import { fillerName, nameWords, splitListLine } from "./changes.service";
 import { AgentToolsService } from "./agent-tools";
 import { choiceAnswer, parseBulkDelete, parseDelete } from "./orchestrator.service";
 
@@ -23,6 +23,16 @@ describe("nameWords", () => {
     assert.deepEqual(nameWords("the expense at Cafe Flo"), ["cafe", "flo"]);
     assert.deepEqual(nameWords("all my notes"), []);
     assert.ok(nameWords("50%_off").every((w) => !/[%_]/.test(w)));
+  });
+});
+
+describe("fillerName", () => {
+  it("keeps a name that is only a common word", () => {
+    assert.deepEqual(nameWords(splitListLine("Photo (ID)").name), []);
+    assert.equal(fillerName(splitListLine("Photo (ID)").name), "photo");
+    assert.equal(fillerName("the Photo"), "photo");
+    assert.equal(fillerName("my"), null);
+    assert.equal(fillerName(""), null);
   });
 });
 

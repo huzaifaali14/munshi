@@ -27,6 +27,9 @@ SCRIPT = {
     "delete my fridge warranty": [("delete_item", {"kind": "document", "name": "fridge warranty"})],
     "delete the fridge one": [("delete_item", {"kind": "document", "name": "fridge"})],
     "rename passport scan to passport 2026": [("update_item", {"kind": "document", "name": "passport scan", "changes": {"name": "Passport 2026"}})],
+    "change document name photo (id) - added on 2026-12-23 to mom id back": [("update_item", {"kind": "document", "name": "Photo (ID)", "changes": {"name": "Mom id back"}})],
+    "rename the photo to mom id back": [("update_item", {"kind": "document", "name": "photo", "changes": {"name": "Mom id back"}})],
+    "rename my document to passport": [("update_item", {"kind": "document", "name": "document", "changes": {"name": "Passport"}})],
     "change cafe flo to 650": [("update_item", {"kind": "expense", "name": "cafe flo", "changes": {"amount": "650"}})],
     "i called the bank, mark it done": [("update_item", {"kind": "task", "name": "call the bank", "changes": {"status": "done"}})],
     "delete all expenses from today": [("delete_item", {"kind": "expense", "name": "", "when": "today", "all": True})],
@@ -219,5 +222,17 @@ send(B_WA, "", png(60)); send(B_WA, LIST); r = send(B_WA, "1")
 check("a number answers the list, not a photo sent before it", "Bathroom tiles" in notes() and psql(f"SELECT count(*) FROM documents WHERE user_id='{B_}' AND deleted_at IS NULL") == "1", f"{notes()} {r}")
 send(B_WA, LIST); r = send(B_WA, "spent 50 on tea")
 check("a new message after the question is handled normally", spent().endswith("|tea=5000"), f"{spent()} {r}")
+
+# A photo saved without a name is titled "Photo", a word that is otherwise ignored when looking for a record.
+psql(f"UPDATE documents SET deleted_at = now() WHERE user_id='{B_}'")
+for title in ("Mom Id front", "Photo"): psql(f"INSERT INTO documents(user_id,storage_key,filename,title,mime_type,size_bytes,sha256,status,document_type,analysis_status) VALUES ('{B_}','x/{title}','Photo','{title}','image/jpeg',10,md5('{title}')||md5('x'),'ready','id','done')")
+bdocs = lambda: psql(f"SELECT string_agg(title, ',' ORDER BY title) FROM documents WHERE user_id='{B_}' AND deleted_at IS NULL")
+r = send(B_WA, "change document name Photo (ID) - Added on 2026-12-23 to Mom id back")
+check("a document named only Photo is renamed from its list line", bdocs() == "Mom id back,Mom Id front", f"{bdocs()} {r}")
+send(B_WA, "undo"); r = send(B_WA, "rename the photo to Mom id back")
+check("the photo, without its type, is offered first", bdocs() == "Mom Id front,Photo" and "Did you mean" in r, f"{bdocs()} {r}")
+r = send(B_WA, "yes"); check("yes renames it", bdocs() == "Mom id back,Mom Id front", f"{bdocs()} {r}")
+send(B_WA, "undo"); r = send(B_WA, "rename my document to Passport")
+check("no name at all still asks which one", bdocs() == "Mom Id front,Photo" and "which document you mean" in r, f"{bdocs()} {r}")
 
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")
