@@ -5,7 +5,7 @@ import { PG_POOL } from "../../common/database/database.module";
 import { todayInTimeZone } from "../../common/time";
 import { AiUsageService } from "../ai/ai-usage.service";
 import { AiRouterService, RouterOutputInvalidError } from "../ai/router";
-import { guardAmounts } from "../ai/amount-guard";
+import { amountsInText, guardAmounts } from "../ai/amount-guard";
 import { AMOUNT, ASK_PERIOD, ASK_WHEN, CURRENCY, currencyOf, HELP, routeByRules, toMinor } from "../ai/rule-router";
 import { rangeFromWords } from "../../common/period";
 import { parseSaveFollowUp } from "../documents/document-name";
@@ -22,6 +22,7 @@ import { asksForAll, saidByUser } from "./grounding";
 import { SearchService } from "../search/search.service";
 import { AgentToolsService } from "./agent-tools";
 import { ChangeService, type ChangeAction, type ChangeUndo } from "./changes.service";
+import { alertsIn, hasMore, splitRepeats } from "./repeat-alert";
 import { amountQuestion, asBareText, isServerQuestion, parseBareList, parseItemAmounts, parseTextChoice, pricedList, textQuestion, type BareText, type PricedItem, type TextChoice } from "./text-choice";
 import { isBareLink, linksIn, parseLinkSave } from "./link-save";
 
@@ -67,6 +68,25 @@ interface ChoicePayload {
   ids: string[];
   /** What was asked, when nothing else records it, so a retried job asks the same again. */
   question?: string;
+}
+
+/** A bank alert that was already saved, waiting for a yes to save its records once more. */
+interface RepeatPayload {
+  repeat: IntentAction[];
+  ids: string[];
+  question: string;
+}
+
+/** An expense or income saved from an earlier alert, as it is now. */
+interface AlertRecord {
+  id: string;
+  type: "expense" | "income";
+  name: string | null;
+  amount_minor: number;
+  currency: string;
+  day: string;
+  category: string | null;
+  payment_method: string | null;
 }
 
 /** Text sent without saying what it is, waiting for the user's choice or, for an expense, for what it cost. */
@@ -135,6 +155,10 @@ export function choiceAnswer(kind: "pick" | "confirm", count: number, text: stri
   const i = Number(n[1]);
   return i >= 1 && i <= count ? i : null;
 }
+/** "add it again", "yes, save it": the other ways to say yes to saving a repeated alert. */
+const ADD_AGAIN = /^(?:yes,?\s+)?(?:please\s+)?(?:(?:add|save|log)(?:\s+(?:it|this|that|them|both))?(?:\s+again)?|again)(?:\s+please)?[.!]?$/i;
+/** How far back a pasted alert is compared with the ones already saved. */
+const REPEAT_DAYS = 90;
 const BULK_DELETE = /^(?:please\s+)?(?:delete|remove|clear|erase)\s+(?:all|every)\s+(?:of\s+)?(?:my\s+|the\s+)?(expense|income|note|task|todo|reminder|document|doc)s?(?:\s+(.+?))?[.!]?$/i;
 
 /** "delete all expenses from yesterday". Null when more is said than a kind and a date; the agent handles that. */
@@ -243,6 +267,8 @@ export class OrchestratorService {
 
     // Changing something already saved. These act on a specific earlier message and never go through the router.
     if (UNDO.test(text)) return this.record(input, "undo", await this.undo(input));
+    const repeated = await this.repeatedAlert(input, user, text);
+    if (repeated) return repeated;
     // The answer to "what should I do with this?". Before corrections: "it was 4500" is then the price being asked for.
     const waiting = await this.openText(input.userId);
     if (waiting) {
@@ -256,13 +282,15 @@ export class OrchestratorService {
     // The user's answer to "which one?" or "delete these 5?".
     const choice = await this.openChoice(input.userId);
     if (choice) {
-      const answer = choiceAnswer(choice.kind, choice.payload.ids.length, text);
+      const repeat = "repeat" in choice.payload ? choice.payload.repeat : null;
+      const answer = repeat && ADD_AGAIN.test(text) ? "all" : choiceAnswer(choice.kind, choice.payload.ids.length, text);
       if (answer === "cancel") {
         await this.closePending(choice.id, "cancelled");
         return this.done("Okay, I left everything as it was.");
       }
       if (answer) {
         await this.closePending(choice.id, "confirmed");
+        if ("repeat" in choice.payload) return this.run(input, user, choice.payload.repeat, 1);
         const ids = answer === "all" ? choice.payload.ids : [choice.payload.ids[answer - 1]!];
         const { action } = choice.payload;
         if (action.type === "document.send") return this.run(input, user, ids.slice(0, MAX_FILES_PER_REPLY).map((id) => ({ ...action, payload: { ...action.payload, ids: [id] } })), 1);
@@ -458,12 +486,74 @@ export class OrchestratorService {
   }
 
   /** Opens a question about saved records; only the latest one can be answered. */
-  private async saveChoice(input: OrchestrationInput, type: "pick_item" | "confirm_items" | "save_text", payload: ChoicePayload | TextPayload): Promise<void> {
+  private async saveChoice(input: OrchestrationInput, type: "pick_item" | "confirm_items" | "save_text", payload: ChoicePayload | RepeatPayload | TextPayload): Promise<void> {
     await this.pool.query("UPDATE pending_actions SET status = 'cancelled' WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items', 'save_text') AND status = 'open'", [input.userId]);
     await this.pool.query(
       `INSERT INTO pending_actions (user_id, inbound_message_id, action_type, payload_json, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5))`,
       [input.userId, input.inboundMessageId, type, JSON.stringify(payload), PENDING_TTL_MINUTES],
     );
+  }
+
+  // ---------- a bank alert sent twice ----------
+
+  /**
+   * A bank alert that was already saved is not saved again without asking. New alerts in the same message are saved as
+   * usual. Null when nothing in the message repeats an alert whose record still exists.
+   */
+  private async repeatedAlert(input: OrchestrationInput, user: UserRow, text: string): Promise<OrchestrationResult | null> {
+    if (alertsIn(text).length === 0) return null;
+    const saved = await this.savedAlerts(input);
+    const split = splitRepeats(text, [...saved.keys()]);
+    if (!split) return null;
+    const records = [...new Map(split.repeated.flatMap((a) => saved.get(a)!).map((r) => [r.id, r])).values()];
+    const today = todayInTimeZone(user.timezone);
+    const lines = records.map((r) => `${r.name ?? (r.type === "income" ? "Income" : "Expense")} · ${formatMoney(r.amount_minor, r.currency)}${dayNote(r.day, today)}`);
+
+    if (hasMore(split.rest)) {
+      const done = await this.route({ ...input, text: split.rest });
+      const left = [
+        lines.length ? `Already saved before, so I left it out: ${lines.join("; ")}. To add it again, send it on its own.` : null,
+        split.doubled ? "The same alert was in your message twice, so I used it once." : null,
+      ].filter(Boolean);
+      // Notes go first when the reply asks something, so the question stays last and can be answered.
+      const parts = endsWithQuestion(done.reply) ? [...left, done.reply] : [done.reply, ...left];
+      return { ...done, reply: parts.join("\n").slice(0, MAX_REPLY_CHARS) };
+    }
+
+    const question = lines.length > 1 ? `You already saved these:\n${lines.join("\n")}\nShould I add them again? (yes / no)` : `You already saved this one: ${lines[0]}. Should I add it again? (yes / no)`;
+    const repeat = records.map((r): IntentAction =>
+      r.type === "income"
+        ? { type: "income.create", payload: { source: r.name ?? "Income", received_on: r.day, amount_minor: r.amount_minor, currency: r.currency } }
+        : { type: "expense.create", payload: { merchant: r.name, transaction_date: r.day, amount_minor: r.amount_minor, currency: r.currency, category: r.category, payment_method: r.payment_method } },
+    );
+    await this.saveChoice(input, "confirm_items", { repeat, ids: records.map((r) => r.id), question });
+    return { status: "done", error: "needs_clarification", reply: question };
+  }
+
+  /** Alerts from this user's earlier messages with the records they created that still exist, newest first. */
+  private async savedAlerts(input: OrchestrationInput): Promise<Map<string, AlertRecord[]>> {
+    const { rows } = await this.pool.query<{ text: string; records: AlertRecord[] }>(
+      `SELECT i.text, jsonb_agg(jsonb_build_object('id', t.id, 'type', t.type, 'name', t.counterparty, 'amount_minor', t.amount_minor, 'currency', t.currency,
+                'day', t.occurred_on, 'category', c.name, 'payment_method', t.payment_method) ORDER BY m.seq) AS records
+         FROM inbound_messages i
+         JOIN message_actions m ON m.inbound_message_id = i.id AND m.action_type IN ('expense.create', 'income.create') AND m.status = 'done'
+         JOIN transactions t ON t.id = m.entity_id AND t.user_id = $1 AND t.type IN ('expense', 'income') AND t.deleted_at IS NULL
+         LEFT JOIN categories c ON c.id = t.category_id
+        WHERE i.user_id = $1 AND i.text IS NOT NULL AND i.received_at > now() - make_interval(days => $3)
+          AND i.seq < (SELECT seq FROM inbound_messages WHERE id = $2)
+        GROUP BY i.id ORDER BY i.seq DESC`,
+      [input.userId, input.inboundMessageId, REPEAT_DAYS],
+    );
+    const saved = new Map<string, AlertRecord[]>();
+    for (const row of rows) {
+      const alerts = alertsIn(row.text);
+      for (const alert of alerts) {
+        // A message with several alerts made several records: each alert's own is the one with its amount and name.
+        const own = alerts.length === 1 ? row.records : ownRecord(alert, row.records);
+        if (own.length && !saved.has(alert)) saved.set(alert, own);
+      }
+    }
+    return saved;
   }
 
   // ---------- text sent without saying what it is ----------
@@ -1039,9 +1129,9 @@ export class OrchestratorService {
     return row ? { id: row.id, payload: row.payload_json } : null;
   }
 
-  private async openChoice(userId: string): Promise<{ id: string; kind: "pick" | "confirm"; payload: ChoicePayload } | null> {
+  private async openChoice(userId: string): Promise<{ id: string; kind: "pick" | "confirm"; payload: ChoicePayload | RepeatPayload } | null> {
     const row = (
-      await this.pool.query<{ id: string; action_type: string; payload_json: ChoicePayload }>(
+      await this.pool.query<{ id: string; action_type: string; payload_json: ChoicePayload | RepeatPayload }>(
         `SELECT id, action_type, payload_json FROM pending_actions
           WHERE user_id = $1 AND action_type IN ('pick_item', 'confirm_items') AND status = 'open' AND expires_at > now()
           ORDER BY expires_at DESC LIMIT 1`,
@@ -1164,6 +1254,13 @@ export class OrchestratorService {
 function dayNote(day: string | null | undefined, today: string): string {
   if (!day || day === today) return "";
   return ` · ${new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`;
+}
+
+function ownRecord(alert: string, records: AlertRecord[]): AlertRecord[] {
+  const { amounts } = amountsInText(alert, 2);
+  const priced = records.filter((r) => amounts.includes(r.amount_minor));
+  const named = priced.filter((r) => r.name && saidByUser(r.name, [alert]));
+  return (named.length ? named : priced).slice(0, 1);
 }
 
 /** What a by-name change does, ignoring how the server stored it: same type, record words and new values. */

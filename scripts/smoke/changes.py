@@ -42,6 +42,14 @@ SCRIPT = {
     "clear out today's expenses": [("delete_item", {"kind": "expense", "name": "shop one"}), ("delete_item", {"kind": "expense", "name": "shop two"})],
     "how much at ahmad cash n cary": [("list_transactions", {"merchant": "ahmad cash n cary"})],
 }
+CLIVE = "PKR 1,078.40 charged at CLIVE LAHORE for card used, from A/C xxx2606 on 18-Dec-2026 at 16:08 TID:351545"
+ATM = "Dear Customer, Rs. 3,000 has been withdrawn from ATM HBL GULBERG on 17-Dec-2026"
+PAY = "Your account has been credited with PKR 90,000 salary on 01-Dec-2026"
+for alert, c in ((CLIVE, ("create_expense", {"merchant": "CLIVE LAHORE", "amount": "1,078.40", "currency": "PKR", "date": "2026-12-18"})),
+                 (CLIVE.replace("351545", "351546"), ("create_expense", {"merchant": "CLIVE LAHORE", "amount": "1,078.40", "currency": "PKR", "date": "2026-12-18"})),
+                 (ATM, ("create_expense", {"merchant": "HBL GULBERG", "amount": "3,000", "currency": "PKR", "date": "2026-12-17"})),
+                 (PAY, ("create_income", {"source": "Salary", "amount": "90,000", "currency": "PKR", "date": "2026-12-01"}))):
+    SCRIPT[alert.lower()] = [c]
 RECEIPT = {"merchant": "Imtiaz", "transaction_date": time.strftime("%Y-%m-%d"), "currency": "PKR", "subtotal": None, "tax": None, "discount": None, "total": "1,200", "payment_method": None, "category": None, "items": [],
            "confidence": {"merchant": 0.95, "transaction_date": 0.95, "currency": 0.95, "total": 0.4}, "warnings": []}
 
@@ -245,5 +253,27 @@ send(B_WA, "save electricity meter", png(77)); saved = bdocs(); r = send(B_WA, "
 check("undo removes a photo just saved as a document", "lectricity meter" in saved and "lectricity meter" not in bdocs() and spent() == before, f"{saved} -> {bdocs()} {r}")
 r = send(B_WA, "delete all expenses except today")
 check("delete all ... except is never read as only those", spent() == before and "haven't deleted" in r, f"{spent()} {r}")
+
+# The same bank alert pasted twice asks first; anything new in the message is still saved.
+psql(f"UPDATE transactions SET deleted_at = now() WHERE user_id='{B_}'")
+bank = lambda: psql(f"SELECT coalesce(string_agg(counterparty||'='||amount_minor||'@'||occurred_on, ',' ORDER BY created_at), '') FROM transactions WHERE user_id='{B_}' AND deleted_at IS NULL")
+one = "CLIVE LAHORE=107840@2026-12-18"; atm = "HBL GULBERG=300000@2026-12-17"
+r = send(B_WA, CLIVE); check("a bank alert is saved", bank() == one, f"{bank()} {r}")
+r = send(B_WA, CLIVE); check("the same alert again asks and saves nothing", bank() == one and "already saved" in r and "add it again?" in r, f"{bank()} {r}")
+r = send(B_WA, "no"); check("no leaves it saved once", bank() == one, f"{bank()} {r}")
+send(B_WA, "Fwd:  " + CLIVE.lower().replace(" at ", "\n at ")); r = send(B_WA, "yes")
+check("yes adds it again with the same date and amount", bank() == f"{one},{one}", f"{bank()} {r}")
+r = send(B_WA, "undo"); check("undo takes back only the second one", bank() == one, f"{bank()} {r}")
+r = send(B_WA, f"{CLIVE}\n{ATM}"); check("a new alert next to a repeated one is saved", bank() == f"{one},{atm}" and "left it out" in r, f"{bank()} {r}")
+r = send(B_WA, ATM); check("an alert first pasted with others is recognised on its own", bank() == f"{one},{atm}" and "HBL GULBERG" in r and "add it again?" in r, f"{bank()} {r}")
+r = send(B_WA, CLIVE.replace("351545", "351546")); check("the same shop and amount with another reference is a new expense", bank() == f"{one},{atm},{one}", f"{bank()} {r}")
+psql(f"UPDATE transactions SET deleted_at = now() WHERE user_id='{B_}'")
+r = send(B_WA, CLIVE); check("an alert whose expense was deleted is saved without asking", bank() == one, f"{bank()} {r}")
+send(B_WA, PAY); before = bank(); r = send(B_WA, PAY)
+check("a repeated income alert asks too", bank() == before and "Salary=9000000@2026-12-01" in before and "add it again?" in r, f"{bank()} {r}")
+r = send(B_WA, "add it again"); check("add it again also means yes", bank() == f"{before},Salary=9000000@2026-12-01", f"{bank()} {r}")
+send(B_WA, "spent 70 on tea"); r = send(B_WA, "spent 70 on tea")
+check("typing the same expense twice never asks", bank().count("7000@") == 2, f"{bank()} {r}")
+r = send(A_WA, CLIVE); check("another user's alert is not a repeat", "already saved" not in r and "CLIVE" in r, r)
 
 print(f"\n{'ALL PASS' if fails[0] == 0 else str(fails[0]) + ' FAILED'}")
